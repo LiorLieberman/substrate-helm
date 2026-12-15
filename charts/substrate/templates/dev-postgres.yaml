@@ -1,0 +1,329 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+{{- if eq (include "substrate.devPostgresEnabled" .) "true" }}
+{{- $db := .Values.dev.postgres.database | default "" -}}
+{{- $schema := .Values.postgres.schema | default "" -}}
+{{- $ownerRole := .Values.postgres.ownerRole | default "" -}}
+{{- $readWriteRole := .Values.postgres.readWriteRole | default "" -}}
+{{- $pgIdentPattern := "^[a-zA-Z_][a-zA-Z0-9_]*$" -}}
+{{- if not (regexMatch $pgIdentPattern $db) -}}
+{{- fail (printf "dev.postgres.database must be a valid PostgreSQL identifier, got %q" $db) -}}
+{{- end -}}
+{{- if not (regexMatch $pgIdentPattern $schema) -}}
+{{- fail (printf "postgres.schema must be a valid PostgreSQL identifier, got %q" $schema) -}}
+{{- end -}}
+{{- if not (regexMatch $pgIdentPattern $ownerRole) -}}
+{{- fail (printf "postgres.ownerRole must be a valid PostgreSQL identifier, got %q" $ownerRole) -}}
+{{- end -}}
+{{- if not (regexMatch $pgIdentPattern $readWriteRole) -}}
+{{- fail (printf "postgres.readWriteRole must be a valid PostgreSQL identifier, got %q" $readWriteRole) -}}
+{{- end -}}
+{{- $rwRef := .Values.postgres.readWriteConnectionStringSecretRef -}}
+{{- $ownerRef := .Values.postgres.ownerConnectionStringSecretRef -}}
+{{- if or (not $rwRef.name) (not $rwRef.key) -}}
+{{- fail "postgres.readWriteConnectionStringSecretRef.name and .key are required" -}}
+{{- end -}}
+{{- if or (not $ownerRef.name) (not $ownerRef.key) -}}
+{{- fail "postgres.ownerConnectionStringSecretRef.name and .key are required" -}}
+{{- end -}}
+{{- if and (eq $rwRef.name $ownerRef.name) (eq $rwRef.key $ownerRef.key) -}}
+{{- fail (printf "postgres.readWriteConnectionStringSecretRef and postgres.ownerConnectionStringSecretRef cannot share both name (%q) and key (%q)" $rwRef.name $rwRef.key) -}}
+{{- end -}}
+{{- $svcName := include "substrate.fullname" (list "postgres" .) -}}
+{{- $cmName := include "substrate.fullname" (list "postgres-config" .) -}}
+{{- $pgHost := printf "%s.%s.svc:5432" $svcName .Release.Namespace -}}
+{{- $pgImage := include "substrate.thirdPartyImage" (list .Values.dev.postgres.image .) -}}
+{{- $rwDSN := printf "postgresql://substrate_readwrite_user@%s/%s?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem" $pgHost $db -}}
+{{- $ownerDSN := printf "postgresql://substrate_owner_user@%s/%s?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem" $pgHost $db -}}
+{{- if eq $rwRef.name $ownerRef.name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $rwRef.name }}
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+stringData:
+  {{ $rwRef.key }}: {{ $rwDSN | quote }}
+  {{ $ownerRef.key }}: {{ $ownerDSN | quote }}
+{{- else }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $rwRef.name }}
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+stringData:
+  {{ $rwRef.key }}: {{ $rwDSN | quote }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $ownerRef.name }}
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+stringData:
+  {{ $ownerRef.key }}: {{ $ownerDSN | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $cmName }}
+  namespace: {{ .Release.Namespace }}
+data:
+  postgresql.conf: |
+    listen_addresses = '*'
+    ssl = on
+    ssl_cert_file = '/run/servicedns.podcert.ate.dev/credential-bundle.pem'
+    ssl_key_file = '/run/servicedns.podcert.ate.dev/credential-bundle.pem'
+    ssl_ca_file = '/run/postgres.podcert.ate.dev/trust-bundle.pem'
+    hba_file = '/etc/postgresql/pg_hba.conf'
+  pg_hba.conf: |
+    # Local socket access serves health checks, idempotent init, and TLS reloads.
+    local all all trust
+    # Keep the superuser local-only so workload pods cannot connect as it.
+    hostssl all postgres all reject
+    # Quote the database name so values like "all" or "replication" stay literal.
+    hostssl "{{ $db }}" substrate_owner_user,substrate_readwrite_user all cert
+  reload-tls.sh: |
+    # Reload PostgreSQL on SIGHUP whenever kubelet rotates the projected cert or CA bundle.
+    set -eu
+    trap 'exit 0' TERM INT
+
+    CERT=/run/servicedns.podcert.ate.dev/credential-bundle.pem
+    CA=/run/postgres.podcert.ate.dev/trust-bundle.pem
+    INTERVAL=60
+
+    reloaded=""
+    while true; do
+      current="$(sha256sum "${CERT}" "${CA}" /etc/postgresql/pg_hba.conf)"
+      if [ "${current}" != "${reloaded}" ] \
+        && psql -U "${POSTGRES_USER}" -d postgres -Atc 'SELECT pg_reload_conf()' >/dev/null 2>&1; then
+        reloaded="${current}"
+        echo "$(date -u +%FT%TZ) reloaded TLS configuration"
+      fi
+      sleep "${INTERVAL}" &
+      wait $!
+    done
+  setup.sql: |
+{{- .Files.Get "files/postgres-setup.sql" | nindent 4 }}
+  01-substrate-setup.sh: |
+    #!/bin/sh
+    # Wrap setup.sql in a single transaction because it uses transaction-local set_config calls.
+    set -eu
+    {
+      printf 'BEGIN;\n'
+      cat /etc/postgresql/setup.sql
+      printf '\nCOMMIT;\n'
+    } | psql \
+      --no-psqlrc \
+      --set=ON_ERROR_STOP=1 \
+      --username "${POSTGRES_USER}" \
+      --dbname '{{ $db }}' \
+      --set='substrate_schema={{ $schema }}' \
+      --set='substrate_owner_role={{ $ownerRole }}' \
+      --set='substrate_owner_user=substrate_owner_user' \
+      --set='substrate_owner_password=' \
+      --set='substrate_readwrite_role={{ $readWriteRole }}' \
+      --set='substrate_readwrite_user=substrate_readwrite_user' \
+      --set='substrate_readwrite_password='
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svcName }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $svcName }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  serviceName: {{ $svcName }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        {{- include "substrate.podLabels" (list "postgres" dict .) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list dict .) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with .Values.dev.postgres.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        # Leave runAsUser unset on the postgres container so kubelet writes the
+        # projected key as root:postgres 0640, the only group-readable mode PostgreSQL accepts.
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+      - name: tls-reloader
+        restartPolicy: Always
+        image: {{ $pgImage }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" . }}
+        securityContext:
+          runAsUser: 70
+        env:
+        - name: POSTGRES_USER
+          value: postgres
+        command:
+        - /bin/sh
+        - /etc/postgresql/reload-tls.sh
+        volumeMounts:
+        - name: config
+          mountPath: /etc/postgresql
+        - name: servicedns
+          mountPath: /run/servicedns.podcert.ate.dev
+          readOnly: true
+        - name: postgres-ca
+          mountPath: /run/postgres.podcert.ate.dev
+          readOnly: true
+        - name: socket
+          mountPath: /var/run/postgresql
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+      containers:
+      - name: postgres
+        image: {{ $pgImage }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" . }}
+        lifecycle:
+          postStart:
+            exec:
+              command:
+              - /bin/sh
+              - -ec
+              - |
+                # Wait for TCP 5432 too so postStart skips the socket-only initdb temp server.
+                until nc -z 127.0.0.1 5432 && psql -U "${POSTGRES_USER}" -d postgres -Atc 'SELECT 1' >/dev/null 2>&1; do
+                  sleep 1
+                done
+                if ! psql -U "${POSTGRES_USER}" -d postgres -Atc \
+                  "SELECT 1 FROM pg_database WHERE datname = '{{ $db }}'" | grep -qx 1; then
+                  createdb -U "${POSTGRES_USER}" '{{ $db }}'
+                fi
+                /docker-entrypoint-initdb.d/01-substrate-setup.sh
+        env:
+        - name: POSTGRES_DB
+          value: {{ $db | quote }}
+        - name: POSTGRES_USER
+          value: postgres
+        - name: POSTGRES_HOST_AUTH_METHOD
+          value: trust
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - name: postgres
+          containerPort: 5432
+        readinessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -ec
+            - nc -z 127.0.0.1 5432
+          initialDelaySeconds: 2
+          periodSeconds: 2
+        livenessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -ec
+            - pg_isready -U "${POSTGRES_USER}" -d postgres
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        args:
+        - -c
+        - config_file=/etc/postgresql/postgresql.conf
+        volumeMounts:
+        - name: config
+          mountPath: /etc/postgresql
+        - name: initdb
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+        - name: servicedns
+          mountPath: /run/servicedns.podcert.ate.dev
+          readOnly: true
+        - name: postgres-ca
+          mountPath: /run/postgres.podcert.ate.dev
+          readOnly: true
+        - name: socket
+          mountPath: /var/run/postgresql
+        - name: data
+          mountPath: /var/lib/postgresql/data
+        resources:
+          {{- toYaml .Values.dev.postgres.resources | nindent 10 }}
+      volumes:
+      - name: config
+        configMap:
+          name: {{ $cmName }}
+      - name: initdb
+        configMap:
+          name: {{ $cmName }}
+          items:
+          # Executable mode ensures docker-entrypoint runs the script instead of sourcing it.
+          - key: 01-substrate-setup.sh
+            path: 01-substrate-setup.sh
+            mode: 0755
+      - name: servicedns
+        projected:
+          defaultMode: 0600
+          sources:
+          - podCertificate:
+              signerName: servicedns.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+      - name: socket
+        emptyDir: {}
+      - name: postgres-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: postgres.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      {{- with .Values.dev.postgres.storageClassName }}
+      storageClassName: {{ . | quote }}
+      {{- end }}
+      resources:
+        requests:
+          storage: {{ .Values.dev.postgres.storage }}
+{{- end }}

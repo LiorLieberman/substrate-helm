@@ -1,0 +1,107 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: NetworkPolicies
+templates:
+- networkpolicies.yaml
+- k8s-credential-provider.yaml
+- dev-rustfs.yaml
+release:
+  name: custom
+  namespace: custom-system
+set:
+  atenetDataPlane: envoy
+tests:
+- it: renders all default component policies in networkpolicies.yaml
+  template: networkpolicies.yaml
+  asserts:
+  - hasDocuments:
+      count: 8
+- it: admits atelet, router, and egress policies when enabled
+  template: networkpolicies.yaml
+  asserts:
+  - equal:
+      path: metadata.namespace
+      value: custom-system
+    documentSelector:
+      path: metadata.name
+      value: custom-atelet
+  - equal:
+      path: metadata.namespace
+      value: custom-system
+    documentSelector:
+      path: metadata.name
+      value: custom-atenet-router
+  - equal:
+      path: metadata.namespace
+      value: custom-system
+    documentSelector:
+      path: metadata.name
+      value: custom-atenet-egress
+- it: leaves out the policy of a disabled gateway
+  template: networkpolicies.yaml
+  set:
+    atenetRouter.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 7
+  - equal:
+      path: metadata.name
+      value: custom-atenet-egress
+    documentSelector:
+      path: metadata.name
+      value: custom-atenet-egress
+- it: leaves out API server and postgres policies when ateApi and dev Postgres are off
+  template: networkpolicies.yaml
+  set:
+    ateApi.enabled: false
+    dev.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 6
+- it: keeps the atelet policy when both gateways are disabled without atenetDataPlane
+  template: networkpolicies.yaml
+  set:
+    atenetDataPlane: null
+    atenetRouter.enabled: false
+    atenetEgress.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 6
+  - equal:
+      path: metadata.name
+      value: custom-atelet
+    documentSelector:
+      path: metadata.name
+      value: custom-atelet
+- it: omits all NetworkPolicies across templates when networkPolicies.enabled is false
+  set:
+    networkPolicies.enabled: false
+    dev.enabled: true
+  asserts:
+  - hasDocuments:
+      count: 0
+    template: networkpolicies.yaml
+  - not: true
+    containsDocument:
+      kind: NetworkPolicy
+      apiVersion: networking.k8s.io/v1
+      any: true
+    template: k8s-credential-provider.yaml
+  - not: true
+    containsDocument:
+      kind: NetworkPolicy
+      apiVersion: networking.k8s.io/v1
+      any: true
+    template: dev-rustfs.yaml

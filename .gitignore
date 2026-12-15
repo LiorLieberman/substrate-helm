@@ -1,0 +1,21 @@
+# Helm packages and dependency artifacts
+*.tgz
+**/charts/*.tgz
+**/Chart.lock
+examples/vendor-parent-chart/charts/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Python and local test outputs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+test-output/
+*.log

@@ -1,0 +1,57 @@
+# Single-release Argo CD Application for Agent Substrate.
+# No App-of-Apps wrapper, sync-wave ordering, or multi-release chaining required.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: substrate
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/LiorLieberman/substrate-helm.git
+    targetRevision: main
+    path: charts/substrate
+    # When pulling from an OCI chart registry instead of Git:
+    # repoURL: ghcr.io/agent-substrate/charts
+    # chart: substrate
+    # targetRevision: 1.1.0-rc.3
+    helm:
+      releaseName: substrate
+      valuesObject:
+        atenetDataPlane: envoy
+        ateApi:
+          replicas: 2
+          snapshotLocation: gs://my-substrate-snapshots/
+          serviceAccount:
+            annotations:
+              iam.gke.io/gcp-service-account: substrate-control@my-gcp-project.iam.gserviceaccount.com
+        atelet:
+          serviceAccount:
+            annotations:
+              iam.gke.io/gcp-service-account: substrate-node@my-gcp-project.iam.gserviceaccount.com
+        objectStorePlugin:
+          transferServiceAccount: substrate-transfer@my-gcp-project.iam.gserviceaccount.com
+        postgres:
+          readWriteConnectionStringSecretRef:
+            name: substrate-postgres-readwrite
+            key: readWriteConnectionString
+          ownerConnectionStringSecretRef:
+            name: substrate-postgres-owner
+            key: ownerConnectionString
+        # Leave ttlSecondsAfterFinished unset (default) so Argo CD does not
+        # recreate completed bootstrap Jobs in a loop.
+        bootstrap:
+          enabled: true
+          createKeyPools: true
+          applySandboxConfigs: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ate-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # ServerSideApply handles large Substrate CRDs without hitting annotation size limits.
+      - ServerSideApply=true

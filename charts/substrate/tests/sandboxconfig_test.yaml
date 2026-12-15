@@ -1,0 +1,94 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Default SandboxConfigs ConfigMap
+templates:
+- default-sandboxconfigs.yaml
+release:
+  name: custom
+  namespace: custom-system
+tests:
+- it: renders gVisor v9 inside a ConfigMap by default instead of a SandboxConfig CR
+  asserts:
+  - hasDocuments:
+      count: 1
+  - isKind:
+      of: ConfigMap
+  - equal:
+      path: metadata.name
+      value: custom-default-sandboxconfigs
+  - equal:
+      path: metadata.namespace
+      value: custom-system
+  - exists:
+      path: data["gvisor-default.json"]
+  - notExists:
+      path: data["microvm.json"]
+  - matchRegex:
+      path: data["gvisor-default.json"]
+      pattern: '"defaultVersion":\s*"v9"'
+  - matchRegex:
+      path: data["gvisor-default.json"]
+      pattern: '20261207\.3'
+  - matchRegex:
+      path: data["gvisor-default.json"]
+      pattern: '"sandboxconfig\.ate\.dev/is-class-default":\s*"true"'
+- it: still renders the ConfigMap when bootstrap is disabled so operators can apply it
+  set:
+    bootstrap.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 1
+  - isKind:
+      of: ConfigMap
+- it: omits the ConfigMap when both gVisor and microVM defaults are off
+  set:
+    sandboxConfigs.gvisor.enabled: false
+    sandboxConfigs.microvm.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: renders microVM JSON with substituted asset bucket
+  set:
+    sandboxConfigs.gvisor.enabled: false
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: gs://example-assets
+  asserts:
+  - hasDocuments:
+      count: 1
+  - isKind:
+      of: ConfigMap
+  - notExists:
+      path: data["gvisor-default.json"]
+  - exists:
+      path: data["microvm.json"]
+  - matchRegex:
+      path: data["microvm.json"]
+      pattern: '"name":\s*"microvm"'
+  - matchRegex:
+      path: data["microvm.json"]
+      pattern: '"sandboxClass":\s*"microvm"'
+  - matchRegex:
+      path: data["microvm.json"]
+      pattern: 'gs://example-assets/microvm-assets/amd64/[0-9a-f]{64}'
+  - matchRegex:
+      path: data["microvm.json"]
+      pattern: '"sandboxconfig\.ate\.dev/is-class-default":\s*"true"'
+- it: requires a valid s3 or gs assetBucket when microVM is enabled
+  set:
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: example-assets
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket> when sandboxConfigs.microvm.enabled

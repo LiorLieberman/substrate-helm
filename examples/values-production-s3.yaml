@@ -1,0 +1,53 @@
+# Production values example for Amazon S3 (or S3-compatible object storage).
+# Pre-create the PostgreSQL connection Secrets and, if not using IAM roles for
+# service accounts, the S3 credentials Secret in the release namespace.
+
+atenetDataPlane: envoy
+
+ateApi:
+  replicas: 2
+  # Substrate uses the gs://<bucket>/<prefix> URI format for both GCS and S3 backends.
+  snapshotLocation: gs://my-substrate-snapshots/
+  # Leave authentication unset so the bootstrap Job auto-discovers the cluster
+  # OIDC issuer, or set ateApi.authentication.issuer explicitly.
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/substrate-control
+
+atelet:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/substrate-node
+
+objectStorePlugin:
+  # Keep ATE_STORAGE_BACKEND here rather than inside credentialsSecret so the
+  # chart skips the GCS-only transferServiceAccount check at template time.
+  extraEnv:
+    - name: ATE_STORAGE_BACKEND
+      value: s3
+    - name: AWS_REGION
+      value: us-east-1
+  # Optional when using IRSA; required when authenticating with static keys
+  # (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY).
+  credentialsSecret: substrate-s3-credentials
+
+postgres:
+  clientCertificates:
+    enabled: false
+  readWriteConnectionStringSecretRef:
+    name: substrate-postgres-readwrite
+    key: readWriteConnectionString
+  ownerConnectionStringSecretRef:
+    name: substrate-postgres-owner
+    key: ownerConnectionString
+  readWriteRole: substrate_readwrite
+  ownerRole: substrate_owner
+  schema: substrate
+
+# Set bootstrap.createKeyPools=false if an external secrets controller manages
+# the 7 CA and JWT pool Secrets.
+bootstrap:
+  enabled: true
+  createKeyPools: true
+  applySandboxConfigs: true
+  sandboxConfigMode: createIfMissing

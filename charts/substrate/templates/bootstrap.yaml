@@ -1,0 +1,309 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+{{- $doKeyPools := .Values.bootstrap.createKeyPools -}}
+{{- $doPodcertCAs := and $doKeyPools .Values.podcertificateController.enabled -}}
+{{- $doAuthConfig := and .Values.bootstrap.createAuthConfig .Values.ateApi.enabled (not (include "substrate.renderAuthConfig" .)) -}}
+{{- $doSandboxConfigs := and .Values.bootstrap.applySandboxConfigs (eq (include "substrate.hasDefaultSandboxConfigs" .) "true") -}}
+{{- if and .Values.bootstrap.enabled (or $doKeyPools $doAuthConfig $doSandboxConfigs) }}
+{{- if not (has .Values.bootstrap.sandboxConfigMode (list "createIfMissing" "apply")) -}}
+{{- fail (printf "bootstrap.sandboxConfigMode must be createIfMissing or apply, got %q" .Values.bootstrap.sandboxConfigMode) -}}
+{{- end -}}
+{{- if and $doKeyPools (not (has .Values.bootstrap.actorJWTAlgorithm (list "ES256" "RS256"))) -}}
+{{- fail (printf "bootstrap.actorJWTAlgorithm must be ES256 or RS256, got %q" .Values.bootstrap.actorJWTAlgorithm) -}}
+{{- end -}}
+{{- if and $doKeyPools (lt (int .Values.bootstrap.caValidityDays) 1) -}}
+{{- fail "bootstrap.caValidityDays must be at least 1" -}}
+{{- end -}}
+{{- $podcertNs := include "substrate.podcertNamespace" . -}}
+{{- $apiServiceHost := include "substrate.apiServiceHost" . -}}
+{{- $saName := include "substrate.fullname" (list "bootstrap" .) -}}
+{{- $podcertRoleName := include "substrate.fullname" (list "podcert-bootstrap" .) -}}
+{{- $scriptCmName := include "substrate.fullname" (list "bootstrap-script" .) -}}
+{{- $defaultSandboxConfigsCm := include "substrate.fullname" (list "default-sandboxconfigs" .) -}}
+{{- $sandboxConfigsPayload := "" -}}
+{{- if $doSandboxConfigs -}}
+{{- $sandboxConfigsPayload = include (print $.Template.BasePath "/default-sandboxconfigs.yaml") . -}}
+{{- end -}}
+{{- $jobImage := include "substrate.thirdPartyImage" (list .Values.bootstrap.image .) -}}
+{{- $jobPullPolicy := include "substrate.imagePullPolicy" . -}}
+{{- $jobLabels := include "substrate.podLabels" (list "substrate-bootstrap" dict .) -}}
+{{- $jobAnnotations := include "substrate.podAnnotations" (list dict .) -}}
+{{- $jobPullSecrets := include "substrate.imagePullSecrets" . -}}
+{{- /* Hash every immutable Job field and mounted payload (excluding mutable ttlSecondsAfterFinished) so upgrades rotate the Job name instead of failing on immutable updates. */}}
+{{- $hashInput := toJson (dict
+  "script" (.Files.Get "files/bootstrap.py")
+  "sandboxConfigs" $sandboxConfigsPayload
+  "namespace" .Release.Namespace
+  "saName" $saName
+  "scriptCmName" $scriptCmName
+  "defaultSandboxConfigsCm" (ternary $defaultSandboxConfigsCm "" $doSandboxConfigs)
+  "doKeyPools" $doKeyPools
+  "doPodcertCAs" $doPodcertCAs
+  "doAuthConfig" $doAuthConfig
+  "doSandboxConfigs" $doSandboxConfigs
+  "sandboxConfigMode" .Values.bootstrap.sandboxConfigMode
+  "actorJWTAlgorithm" .Values.bootstrap.actorJWTAlgorithm
+  "caValidityDays" (int .Values.bootstrap.caValidityDays)
+  "podcertNs" $podcertNs
+  "apiServiceHost" $apiServiceHost
+  "backoffLimit" (int .Values.bootstrap.backoffLimit)
+  "image" $jobImage
+  "imagePullPolicy" $jobPullPolicy
+  "imagePullSecrets" $jobPullSecrets
+  "podLabels" $jobLabels
+  "podAnnotations" $jobAnnotations
+  "nodeSelector" (.Values.bootstrap.nodeSelector | default dict)
+  "resources" (.Values.bootstrap.resources | default dict)
+) -}}
+{{- $hash := sha256sum $hashInput | trunc 8 -}}
+{{- $jobPrefix := regexReplaceAll "-+$" ($saName | trunc 54) "" -}}
+{{- $jobName := printf "%s-%s" $jobPrefix $hash -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $scriptCmName }}
+  namespace: {{ .Release.Namespace }}
+data:
+  bootstrap.py: |
+{{- .Files.Get "files/bootstrap.py" | nindent 4 }}
+{{- if or $doKeyPools $doAuthConfig }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+rules:
+{{- if $doKeyPools }}
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames:
+  - actor-id-ca-pool
+  - actor-id-ca-certs
+  - egress-mitm-ca-pool
+  - actor-id-jwt-pool
+  verbs: ["get"]
+{{- end }}
+{{- if $doAuthConfig }}
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames:
+  - ate-api-authentication
+  verbs: ["get"]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $saName }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if $doPodcertCAs }}
+---
+# Separate Role prefix avoids collisions even when podcertificateController.namespace matches
+# Release.Namespace and the release name is truncated near the 63-character limit.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $podcertRoleName }}
+  namespace: {{ $podcertNs }}
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames:
+  - service-dns-ca-pool
+  - pod-identity-ca-pool
+  - postgres-ca-pool
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $podcertRoleName }}
+  namespace: {{ $podcertNs }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $podcertRoleName }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if $doSandboxConfigs }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "substrate.fullname" (list "bootstrap-sandboxconfigs" .) }}
+rules:
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  resourceNames: ["sandboxconfigs.ate.dev"]
+  verbs: ["get"]
+- apiGroups: ["ate.dev"]
+  resources: ["sandboxconfigs"]
+  verbs:
+  - get
+  - list
+  - create
+  {{- if eq .Values.bootstrap.sandboxConfigMode "apply" }}
+  - patch
+  - update
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "substrate.fullname" (list "bootstrap-sandboxconfigs" .) }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "substrate.fullname" (list "bootstrap-sandboxconfigs" .) }}
+subjects:
+- kind: ServiceAccount
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+# Plain batch/v1 Job with a content-hashed name so GitOps controllers re-run it
+# only when bootstrap inputs change, without Helm hooks or cluster lookups.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $jobName }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  backoffLimit: {{ .Values.bootstrap.backoffLimit }}
+  {{- if not (kindIs "invalid" .Values.bootstrap.ttlSecondsAfterFinished) }}
+  ttlSecondsAfterFinished: {{ .Values.bootstrap.ttlSecondsAfterFinished }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        {{- $jobLabels | nindent 8 }}
+      {{- with $jobAnnotations }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ $saName }}
+      automountServiceAccountToken: true
+      restartPolicy: OnFailure
+      {{- with $jobPullSecrets }}{{- . | nindent 6 }}{{- end }}
+      {{- with .Values.bootstrap.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: bootstrap
+        image: {{ $jobImage }}
+        imagePullPolicy: {{ $jobPullPolicy }}
+        command:
+        - python3
+        - /etc/substrate-bootstrap/bootstrap.py
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        env:
+        - name: HOME
+          value: /tmp
+        - name: TMPDIR
+          value: /tmp
+        - name: PYTHONDONTWRITEBYTECODE
+          value: "1"
+        - name: RELEASE_NAMESPACE
+          value: {{ .Release.Namespace | quote }}
+        - name: PODCERT_NAMESPACE
+          value: {{ $podcertNs | quote }}
+        - name: BOOTSTRAP_CREATE_KEY_POOLS
+          value: {{ $doKeyPools | toString | quote }}
+        - name: BOOTSTRAP_CREATE_PODCERT_CAS
+          value: {{ $doPodcertCAs | toString | quote }}
+        - name: BOOTSTRAP_CREATE_AUTH_CONFIG
+          value: {{ $doAuthConfig | toString | quote }}
+        - name: BOOTSTRAP_APPLY_SANDBOX_CONFIGS
+          value: {{ $doSandboxConfigs | toString | quote }}
+        - name: BOOTSTRAP_SANDBOX_CONFIG_MODE
+          value: {{ .Values.bootstrap.sandboxConfigMode | quote }}
+        - name: BOOTSTRAP_ACTOR_JWT_ALGORITHM
+          value: {{ .Values.bootstrap.actorJWTAlgorithm | quote }}
+        - name: BOOTSTRAP_CA_VALIDITY_DAYS
+          value: {{ .Values.bootstrap.caValidityDays | toString | quote }}
+        - name: BOOTSTRAP_API_SERVICE_HOST
+          value: {{ $apiServiceHost | quote }}
+        {{- if $doSandboxConfigs }}
+        - name: BOOTSTRAP_SANDBOX_CONFIGS_DIR
+          value: /etc/substrate-sandboxconfigs
+        {{- end }}
+        resources:
+          {{- toYaml .Values.bootstrap.resources | nindent 10 }}
+        volumeMounts:
+        - name: script
+          mountPath: /etc/substrate-bootstrap
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+        {{- if $doSandboxConfigs }}
+        - name: default-sandboxconfigs
+          mountPath: /etc/substrate-sandboxconfigs
+          readOnly: true
+        {{- end }}
+      volumes:
+      - name: script
+        configMap:
+          name: {{ $scriptCmName }}
+      - name: tmp
+        emptyDir:
+          sizeLimit: 16Mi
+      {{- if $doSandboxConfigs }}
+      - name: default-sandboxconfigs
+        configMap:
+          name: {{ $defaultSandboxConfigsCm }}
+      {{- end }}
+{{- end }}

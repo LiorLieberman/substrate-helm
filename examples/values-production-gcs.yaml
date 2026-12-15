@@ -1,0 +1,49 @@
+# Production values example for Google Cloud Storage (GKE with Workload Identity).
+# Pre-create the PostgreSQL connection Secrets (and optional postgres-server-ca
+# Secret for server TLS verification) in the release namespace before installing.
+
+atenetDataPlane: envoy
+
+ateApi:
+  replicas: 2
+  snapshotLocation: gs://my-substrate-snapshots/
+  # Declarative auth config skips bootstrap OIDC auto-discovery.
+  authentication:
+    issuer: https://container.googleapis.com/v1/projects/my-gcp-project/locations/us-central1/clusters/my-cluster
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: substrate-control@my-gcp-project.iam.gserviceaccount.com
+
+atelet:
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: substrate-node@my-gcp-project.iam.gserviceaccount.com
+
+objectStorePlugin:
+  # Required for GCS snapshot transfers between the API server and nodes.
+  transferServiceAccount: substrate-transfer@my-gcp-project.iam.gserviceaccount.com
+
+postgres:
+  clientCertificates:
+    enabled: false
+  readWriteConnectionStringSecretRef:
+    name: substrate-postgres-readwrite
+    key: readWriteConnectionString
+  ownerConnectionStringSecretRef:
+    name: substrate-postgres-owner
+    key: ownerConnectionString
+  readWriteRole: substrate_readwrite
+  ownerRole: substrate_owner
+  schema: substrate
+
+# Set bootstrap.createKeyPools=false if Vault or External Secrets Operator
+# pre-provisions the 7 CA and JWT pool Secrets externally.
+bootstrap:
+  enabled: true
+  createKeyPools: true
+  applySandboxConfigs: true
+  sandboxConfigMode: createIfMissing
+
+# Optional OTLP telemetry export.
+# otel:
+#   endpoint: http://otel-collector.monitoring.svc:4317

@@ -1,0 +1,35 @@
+# Parent-chart values: all Substrate settings live under the single "substrate" key,
+# while vendor-specific templates read top-level parent keys.
+
+monitoring:
+  enabled: true
+  scrapeInterval: 30s
+  metricsPort: 9090
+
+substrate:
+  atenetDataPlane: envoy
+  podLabels:
+    platform: my-substrate-platform
+  ateApi:
+    replicas: 2
+    snapshotLocation: gs://my-substrate-snapshots/
+    serviceAccount:
+      annotations:
+        iam.gke.io/gcp-service-account: substrate-control@my-gcp-project.iam.gserviceaccount.com
+  atelet:
+    serviceAccount:
+      annotations:
+        iam.gke.io/gcp-service-account: substrate-node@my-gcp-project.iam.gserviceaccount.com
+  objectStorePlugin:
+    transferServiceAccount: substrate-transfer@my-gcp-project.iam.gserviceaccount.com
+  postgres:
+    readWriteConnectionStringSecretRef:
+      name: substrate-postgres-readwrite
+      key: readWriteConnectionString
+    ownerConnectionStringSecretRef:
+      name: substrate-postgres-owner
+      key: ownerConnectionString
+  bootstrap:
+    enabled: true
+    createKeyPools: true
+    applySandboxConfigs: true

@@ -1,0 +1,34 @@
+Agent Substrate {{ .Chart.AppVersion }} installed (release {{ .Release.Name | quote }} in namespace {{ .Release.Namespace | quote }})
+{{- if or .Values.atenetRouter.enabled .Values.atenetEgress.enabled }}
+Data plane: {{ .Values.atenetDataPlane }}
+{{- end }}
+{{- if .Values.podcertificateController.enabled }}
+Certificate controller namespace: {{ include "substrate.podcertNamespace" . }}
+{{- end }}
+
+REQUIRED Kubernetes cluster features:
+  - Feature gates: ClusterTrustBundle, ClusterTrustBundleProjection, PodCertificateRequest
+  - Runtime API:   certificates.k8s.io/v1beta1
+{{- if .Values.dev.enabled }}
+
+WARNING: dev.enabled=true deploys single-replica throwaway PostgreSQL and/or
+RustFS with static dev credentials. Do not use dev mode in production.
+{{- end }}
+{{- if .Values.bootstrap.enabled }}
+
+In-cluster bootstrap Job is enabled: it creates any missing key-pool Secrets,
+API authentication config, and default SandboxConfigs without rotating existing
+keys. With Helm v3, pass --wait-for-jobs alongside --wait to wait for Jobs.
+{{- else }}
+
+{{ if eq (include "substrate.hasDefaultSandboxConfigs" .) "true" -}}
+In-cluster bootstrap Job is disabled. Ensure the key-pool Secrets,
+ate-api-authentication ConfigMap (unless configured via ateApi.authentication),
+and default SandboxConfigs (rendered in ConfigMap {{ include "substrate.fullname" (list "default-sandboxconfigs" .) }})
+are provisioned in your cluster.
+{{- else -}}
+In-cluster bootstrap Job is disabled. Ensure the key-pool Secrets and
+ate-api-authentication ConfigMap (unless configured via ateApi.authentication)
+are provisioned in your cluster.
+{{- end }}
+{{- end }}

@@ -1,0 +1,95 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+{{- if and .Values.ateApi.enabled (eq (include "substrate.renderAuthConfig" .) "true") }}
+{{- $auth := .Values.ateApi.authentication | default dict }}
+{{- $issuer := $auth.issuer | default "" }}
+{{- $providers := $auth.jwtProviders | default list }}
+{{- if and $issuer (gt (len $providers) 0) }}
+{{- fail "ateApi.authentication.issuer and ateApi.authentication.jwtProviders are mutually exclusive: set one or the other" }}
+{{- end }}
+{{- $effectiveProviders := $providers }}
+{{- if $issuer }}
+{{- $p := dict
+  "name" "kubernetes"
+  "issuer" $issuer
+  "audiences" (list (include "substrate.apiServiceHost" .))
+}}
+{{- /* In-cluster Kubernetes discovery endpoints use the cluster CA and SA bearer token. */}}
+{{- if or (eq $issuer "https://kubernetes.default.svc") (eq $issuer "https://kubernetes.default.svc.cluster.local") }}
+{{- $_ := set $p "certificateAuthorityFile" "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt" }}
+{{- $_ := set $p "discoveryTokenFile" "/var/run/secrets/kubernetes.io/serviceaccount/token" }}
+{{- end }}
+{{- $effectiveProviders = list $p }}
+{{- end }}
+{{- $seenNames := dict }}
+{{- $seenIssuers := dict }}
+{{- range $i, $p := $effectiveProviders }}
+{{- if not (kindIs "map" $p) }}
+{{- fail (printf "ateApi.authentication.jwtProviders[%d] must be a map" $i) }}
+{{- end }}
+{{- $unknown := omit $p "name" "issuer" "audiences" "certificateAuthorityFile" "discoveryTokenFile" }}
+{{- if $unknown }}
+{{- fail (printf "ateApi.authentication.jwtProviders[%d] has unknown keys %s; allowed keys are name, issuer, audiences, certificateAuthorityFile, and discoveryTokenFile" $i (keys $unknown | sortAlpha | join ", ")) }}
+{{- end }}
+{{- $name := $p.name | default "" }}
+{{- if or (not (kindIs "string" $name)) (eq $name "") }}
+{{- fail (printf "ateApi.authentication.jwtProviders[%d].name is required" $i) }}
+{{- end }}
+{{- if hasKey $seenNames $name }}
+{{- fail (printf "ateApi.authentication.jwtProviders: duplicate name %q" $name) }}
+{{- end }}
+{{- $_ := set $seenNames $name true }}
+{{- $pIssuer := $p.issuer | default "" }}
+{{- if or (not (kindIs "string" $pIssuer)) (not (regexMatch "^https://([^/?#\\s@:]+|\\[[0-9a-fA-F:]+\\])(:[0-9]+)?(/[^?#\\s]*)?$" $pIssuer)) }}
+{{- fail (printf "ateApi.authentication.jwtProviders[%d].issuer must be an HTTPS URL without query or fragment" $i) }}
+{{- end }}
+{{- if hasKey $seenIssuers $pIssuer }}
+{{- fail (printf "ateApi.authentication.jwtProviders: duplicate issuer %q" $pIssuer) }}
+{{- end }}
+{{- $_ := set $seenIssuers $pIssuer true }}
+{{- $audiences := $p.audiences | default list }}
+{{- if or (not (kindIs "slice" $audiences)) (eq (len $audiences) 0) }}
+{{- fail (printf "ateApi.authentication.jwtProviders[%d].audiences must contain at least one audience" $i) }}
+{{- end }}
+{{- range $a := $audiences }}
+{{- if or (not (kindIs "string" $a)) (eq $a "") }}
+{{- fail (printf "ateApi.authentication.jwtProviders[%d].audiences must not contain an empty audience" $i) }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ate-api-authentication
+  namespace: {{ .Release.Namespace }}
+data:
+  authentication.yaml: |
+    jwtProviders:
+    {{- range $p := $effectiveProviders }}
+    - name: {{ $p.name | quote }}
+      issuer: {{ $p.issuer | quote }}
+      audiences:
+      {{- range $a := $p.audiences }}
+      - {{ $a | quote }}
+      {{- end }}
+      {{- with $p.certificateAuthorityFile }}
+      certificateAuthorityFile: {{ . | quote }}
+      {{- end }}
+      {{- with $p.discoveryTokenFile }}
+      discoveryTokenFile: {{ . | quote }}
+      {{- end }}
+    {{- end }}
+{{- end }}

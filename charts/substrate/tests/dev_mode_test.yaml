@@ -1,0 +1,304 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Dev mode (PostgreSQL and RustFS)
+templates:
+- dev-postgres.yaml
+- dev-rustfs.yaml
+- ate-api-server.yaml
+- ate-api-server-envvars.yaml
+- atelet.yaml
+release:
+  name: custom
+  namespace: custom-system
+tests:
+- it: renders no dev resources when dev.enabled is false
+  templates:
+  - dev-postgres.yaml
+  - dev-rustfs.yaml
+  set:
+    ateApi.snapshotLocation: gs://snapshots/
+    objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: renders dev PostgreSQL preserving TLS key ownership and initdb permissions
+  template: dev-postgres.yaml
+  set:
+    dev.enabled: true
+  asserts:
+  - equal:
+      path: metadata.name
+      value: custom-postgres
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - equal:
+      path: spec.template.metadata.labels.app
+      value: postgres
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - equal:
+      path: spec.template.spec.securityContext.fsGroup
+      value: 70
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - equal:
+      path: spec.template.spec.securityContext.fsGroupChangePolicy
+      value: OnRootMismatch
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  # postgres must omit runAsUser so kubelet writes the projected key as root:postgres 0640.
+  - notExists:
+      path: spec.template.spec.containers[?(@.name == "postgres")].securityContext.runAsUser
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - equal:
+      path: spec.template.spec.initContainers[?(@.name == "tls-reloader")].securityContext.runAsUser
+      value: 70
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - contains:
+      path: spec.template.spec.containers[?(@.name == "postgres")].ports
+      content:
+        name: postgres
+        containerPort: 5432
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - equal:
+      path: spec.clusterIP
+      value: None
+    documentSelector:
+      path: kind
+      value: Service
+  - exists:
+      path: data["01-substrate-setup.sh"]
+    documentSelector:
+      path: kind
+      value: ConfigMap
+  - exists:
+      path: data["setup.sql"]
+    documentSelector:
+      path: kind
+      value: ConfigMap
+  - matchRegex:
+      path: data["pg_hba.conf"]
+      pattern: 'hostssl "atepg" substrate_owner_user,substrate_readwrite_user all cert'
+    documentSelector:
+      path: kind
+      value: ConfigMap
+- it: rejects invalid PostgreSQL identifiers in dev mode
+  template: dev-postgres.yaml
+  set:
+    dev.enabled: true
+    postgres.schema: "sub$(id)"
+  asserts:
+  - failedTemplate:
+      errorPattern: 'postgres\.schema must be a valid PostgreSQL identifier'
+- it: rejects duplicate Postgres Secret name and key in dev mode
+  template: dev-postgres.yaml
+  set:
+    dev.enabled: true
+    postgres.readWriteConnectionStringSecretRef:
+      name: shared-pg
+      key: dsn
+    postgres.ownerConnectionStringSecretRef:
+      name: shared-pg
+      key: dsn
+  asserts:
+  - failedTemplate:
+      errorPattern: 'cannot share both name.*and key'
+- it: rejects invalid dev.rustfs.bucket names
+  template: dev-rustfs.yaml
+  set:
+    dev.enabled: true
+    dev.rustfs.bucket: "bad/bucket"
+  asserts:
+  - failedTemplate:
+      errorPattern: 'dev\.rustfs\.bucket must be a valid S3 bucket name'
+- it: renders dev PostgreSQL connection Secrets using configured secret names
+  template: dev-postgres.yaml
+  set:
+    dev.enabled: true
+    dev.postgres.database: customdb
+    postgres.readWriteConnectionStringSecretRef:
+      name: my-rw-secret
+      key: rwUrl
+    postgres.ownerConnectionStringSecretRef:
+      name: my-owner-secret
+      key: ownerUrl
+  asserts:
+  - containsDocument:
+      kind: Secret
+      apiVersion: v1
+      name: my-rw-secret
+      any: true
+  - containsDocument:
+      kind: Secret
+      apiVersion: v1
+      name: my-owner-secret
+      any: true
+- it: renders dev RustFS with secretKeyRef credentials, readiness probe, and plain init Job
+  template: dev-rustfs.yaml
+  set:
+    dev.enabled: true
+  asserts:
+  - exists:
+      path: spec.template.spec.containers[0].readinessProbe.tcpSocket
+    documentSelector:
+      path: kind
+      value: Deployment
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: RUSTFS_ACCESS_KEY
+        valueFrom:
+          secretKeyRef:
+            name: custom-rustfs-credentials
+            key: AWS_ACCESS_KEY_ID
+    documentSelector:
+      path: kind
+      value: Deployment
+  - notExists:
+      path: metadata.annotations["helm.sh/hook"]
+    documentSelector:
+      path: kind
+      value: Job
+  - notExists:
+      path: spec.ttlSecondsAfterFinished
+    documentSelector:
+      path: kind
+      value: Job
+  - equal:
+      path: spec.template.spec.automountServiceAccountToken
+      value: false
+    documentSelector:
+      path: kind
+      value: Job
+  - equal:
+      path: spec.template.spec.securityContext.runAsNonRoot
+      value: true
+    documentSelector:
+      path: kind
+      value: Job
+  - equal:
+      path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+      value: true
+    documentSelector:
+      path: kind
+      value: Job
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: AWS_ACCESS_KEY_ID
+        valueFrom:
+          secretKeyRef:
+            name: custom-rustfs-credentials
+            key: AWS_ACCESS_KEY_ID
+    documentSelector:
+      path: kind
+      value: Job
+  - containsDocument:
+      kind: NetworkPolicy
+      apiVersion: networking.k8s.io/v1
+      any: true
+- it: automatically wires dev Postgres certs and dev RustFS S3 settings into API server and atelet
+  set:
+    dev.enabled: true
+  asserts:
+  - equal:
+      path: data.ATE_API_SNAPSHOT_LOCATION
+      value: gs://ate-snapshots/
+    template: ate-api-server-envvars.yaml
+  - contains:
+      path: spec.template.spec.containers[0].volumeMounts
+      content:
+        name: postgres
+        mountPath: /run/postgres.podcert.ate.dev
+        readOnly: true
+    template: ate-api-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+  - equal:
+      path: spec.template.spec.initContainers[0].envFrom
+      value:
+      - secretRef:
+          name: custom-rustfs-credentials
+    template: ate-api-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+  - contains:
+      path: spec.template.spec.initContainers[0].env
+      content:
+        name: AWS_ENDPOINT_URL
+        value: http://custom-rustfs.custom-system.svc:9000
+    template: ate-api-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+  - equal:
+      path: spec.template.spec.initContainers[0].envFrom
+      value:
+      - secretRef:
+          name: custom-rustfs-credentials
+    template: atelet.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+  - contains:
+      path: spec.template.spec.initContainers[0].env
+      content:
+        name: ATE_STORAGE_BACKEND
+        value: s3
+    template: atelet.yaml
+    documentSelector:
+      path: kind
+      value: DaemonSet
+- it: rewrites dev PostgreSQL, RustFS, and bucket-init images onto global.imageRegistry
+  templates:
+  - dev-postgres.yaml
+  - dev-rustfs.yaml
+  set:
+    dev.enabled: true
+    global.imageRegistry: mirror.example.com
+  asserts:
+  - matchRegex:
+      path: spec.template.spec.containers[?(@.name == "postgres")].image
+      pattern: '^mirror\.example\.com/library/postgres:18-alpine@sha256:'
+    template: dev-postgres.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - matchRegex:
+      path: spec.template.spec.containers[0].image
+      pattern: '^mirror\.example\.com/rustfs/rustfs:1\.0\.3@sha256:'
+    template: dev-rustfs.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+  - matchRegex:
+      path: spec.template.spec.containers[0].image
+      pattern: '^mirror\.example\.com/library/python:3\.12-slim@sha256:'
+    template: dev-rustfs.yaml
+    documentSelector:
+      path: kind
+      value: Job

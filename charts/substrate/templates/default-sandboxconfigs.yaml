@@ -1,0 +1,117 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+{{- if eq (include "substrate.hasDefaultSandboxConfigs" .) "true" }}
+{{- $microvmJson := "" -}}
+{{- if .Values.sandboxConfigs.microvm.enabled -}}
+{{- $bucket := .Values.sandboxConfigs.microvm.assetBucket | default "" -}}
+{{- if not (regexMatch "^(s3|gs)://[^/\\s\"']+$" $bucket) -}}
+{{- fail "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket> when sandboxConfigs.microvm.enabled" -}}
+{{- end -}}
+{{- $url := splitList "://" $bucket -}}
+{{- $rendered := .Files.Get "files/sandboxconfig-microvm.yaml.tmpl" | replace "${BUCKET_SCHEME}" (index $url 0) | replace "${ASSET_BUCKET_NAME}" (index $url 1) -}}
+{{- $parsed := fromYaml $rendered -}}
+{{- if hasKey $parsed "Error" -}}
+{{- fail (printf "failed to parse files/sandboxconfig-microvm.yaml.tmpl: %s" $parsed.Error) -}}
+{{- end -}}
+{{- $microvmJson = toPrettyJson $parsed -}}
+{{- end -}}
+# Default SandboxConfigs are stored in a ConfigMap rather than rendered as
+# custom resources directly so a fresh single-release install does not fail
+# before the SandboxConfig CRD is registered.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "substrate.fullname" (list "default-sandboxconfigs" .) }}
+  namespace: {{ .Release.Namespace }}
+data:
+  {{- if .Values.sandboxConfigs.gvisor.enabled }}
+  gvisor-default.json: |
+    {
+      "apiVersion": "ate.dev/v1",
+      "kind": "SandboxConfig",
+      "metadata": {
+        "name": "gvisor-default",
+        "annotations": {
+          "sandboxconfig.ate.dev/is-class-default": "true"
+        }
+      },
+      "spec": {
+        "sandboxClass": "gvisor",
+        "defaultVersion": "v9",
+        "versions": [
+          {
+            "name": "v6",
+            "state": "Disabled",
+            "assets": {
+              "amd64": {
+                "gvisor": {
+                  "url": "gs://gvisor/releases/release/20261026.0/x86_64/gvisor.tar.zstd",
+                  "sha256": "708afc62f2ee82d19930c703e85f9dab4f27a78c0aec40c0f55eb1040107f1a7"
+                }
+              },
+              "arm64": {
+                "gvisor": {
+                  "url": "gs://gvisor/releases/release/20261026.0/aarch64/gvisor.tar.zstd",
+                  "sha256": "6257e49955f13e6caceb2c4181c5dc5406c460e805940c944e67ad65553f5b02"
+                }
+              }
+            }
+          },
+          {
+            "name": "v7",
+            "state": "Disabled",
+            "assets": {
+              "amd64": {
+                "gvisor": {
+                  "url": "gs://gvisor/releases/release/20261102.0/x86_64/gvisor.tar.zstd",
+                  "sha256": "a1439ffbba7d212e0fde32ea79fa9bb51cbc4c5f6c16af1f047260290b861d42"
+                }
+              },
+              "arm64": {
+                "gvisor": {
+                  "url": "gs://gvisor/releases/release/20261102.0/aarch64/gvisor.tar.zstd",
+                  "sha256": "f702ae92ad7a0c4134be34ca23f52966dbb696db0c0f5b8ec439210ab2cd7c6a"
+                }
+              }
+            }
+          },
+          {
+            "name": "v9",
+            "state": "Enabled",
+            "assets": {
+              "amd64": {
+                "gvisor": {
+                  "url": "gs://gvisor/releases/release/20261207.3/x86_64/gvisor.tar.zstd",
+                  "sha256": "726ecf696617ed84779827efee8ba56c232c96b3954ed8e8dbbfca572c309b14"
+                }
+              },
+              "arm64": {
+                "gvisor": {
+                  "url": "gs://gvisor/releases/release/20261207.3/aarch64/gvisor.tar.zstd",
+                  "sha256": "b5eb766639dff6594dc1f86d995891f677c6dff0cf7bb09a4879dd6c03260d63"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  {{- end }}
+  {{- if .Values.sandboxConfigs.microvm.enabled }}
+  microvm.json: |
+    {{- $microvmJson | nindent 4 }}
+  {{- end }}
+{{- end }}

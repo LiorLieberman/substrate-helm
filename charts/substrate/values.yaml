@@ -1,0 +1,374 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Shared across this chart and any parent chart that embeds it.
+global:
+  # Mirror registry host that overrides where every image is pulled from while keeping repo paths intact.
+  imageRegistry: ""
+  imagePullSecrets: []
+  # Falls back to IfNotPresent when empty.
+  imagePullPolicy: ""
+
+image:
+  # Host only; keep the path prefix in repository so global.imageRegistry can redirect cleanly.
+  registry: ghcr.io
+  repository: agent-substrate/substrate
+  # Empty uses Chart.appVersion; "<none>" omits the tag for ko-based builds.
+  tag: ""
+
+images:
+  agentgateway: cr.agentgateway.dev/agentgateway:v0.0.0-alpha.9dcde506@sha256:73f8032edd52b7c9776e032f3e6663a74806eaf4974a9a193d034c85ea05d1e9
+
+imagePullSecrets: []
+
+# Applied to every pod; cannot set "app" because workloads select pods by it.
+podLabels: {}
+# Applied to every pod, overwriting matching chart annotations.
+podAnnotations: {}
+
+# Feature gates for all Substrate components (for example ["ExternalVolumes"] or ["ALL"]).
+preview: []
+
+# Data plane for the router and egress gateway: envoy or agentgateway.
+atenetDataPlane: envoy
+
+crds:
+  # Kept on uninstall via helm.sh/resource-policy: keep.
+  install: true
+
+networkPolicies:
+  enabled: true
+
+otel:
+  # Signals export over OTLP only when enabled and endpoint is non-empty.
+  endpoint: ""
+  traces:
+    enabled: true
+    samplingRatio: 0.01
+  metrics:
+    enabled: true
+  logs:
+    enabled: true
+
+# Shared configuration for the object-store sidecar in both ate-api-server and atelet.
+objectStorePlugin:
+  # Empty uses the in-tree objectstore-plugin image; custom plugins also need args and startupProbe.
+  image: ""
+  # Secret exposed as environment variables (for example AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY).
+  credentialsSecret: ""
+  # ATE_STORAGE_BACKEND selects gcs (default) or s3.
+  extraEnv: []
+  # Required for GCS unless control.args is set; unused by S3.
+  transferServiceAccount: ""
+  extraVolumes: []
+  extraVolumeMounts: []
+  control:
+    args: []
+    startupProbe: {}
+    resources: {}
+  node:
+    args: []
+    startupProbe: {}
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+
+postgres:
+  # Project client login certificates only when the connection strings require mTLS.
+  clientCertificates:
+    enabled: false
+  readWriteConnectionStringSecretRef:
+    name: substrate-postgres-readwrite
+    key: readWriteConnectionString
+  ownerConnectionStringSecretRef:
+    name: substrate-postgres-owner
+    key: ownerConnectionString
+  readWriteRole: substrate_readwrite
+  ownerRole: substrate_owner
+  schema: substrate
+
+podcertificateController:
+  enabled: true
+  # Runs in its own namespace so CA pool Secrets stay isolated from workload namespaces.
+  namespace: podcertificate-controller-system
+  # Created with helm.sh/resource-policy: keep when distinct from the release namespace.
+  createNamespace: true
+  replicas: 1
+  workersPerSigner: 1
+  # Empty defaults to the release namespace and the release's ate-api-server ServiceAccount.
+  postgresClientNamespace: ""
+  postgresClientServiceAccount: ""
+  # Extra service accounts allowed to request PostgreSQL certs ("namespace/service-account=user[,user]").
+  postgresClients: []
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  nodeSelector:
+    kubernetes.io/os: linux
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+ateApi:
+  enabled: true
+  replicas: 2
+  # Cluster-wide snapshot URI (gs://<bucket>/<prefix>, used by both GCS and S3 backends).
+  snapshotLocation: ""
+  logLevel: info
+  authorization:
+    # Empty defaults to the release's ate-client ServiceAccount.
+    bootstrapOwners: []
+  authentication:
+    # Set issuer OR jwtProviders to manage ate-api-authentication declaratively instead of auto-discovery.
+    issuer: ""
+    jwtProviders: []
+  # Empty defaults to this release's in-cluster IdP URL.
+  actorJWTIssuer: ""
+  # Empty uses this release's egress gateway when enabled, or disables default TCP egress when off.
+  defaultEgressGatewayAddress: ""
+  # Leave commented out to authorize this release's gateways automatically; set [] to authorize none.
+  # ingressRouterSPIFFEIDs: []
+  # egressGatewaySPIFFEIDs: []
+  envVarsConfigMap: ate-api-server-envvars
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  extraArgs: []
+  nodeSelector: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+ateIdpServer:
+  enabled: true
+  replicas: 2
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  nodeSelector: {}
+  resources: {}
+
+ateClient:
+  enabled: true
+  serviceAccount:
+    annotations: {}
+    labels: {}
+
+ateController:
+  enabled: true
+  replicas: 1
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  nodeSelector: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+atelet:
+  enabled: true
+  # Set either imageCredentialProviderConfig (host path) or imageCredentialProviderConfigYAML, plus BinDir.
+  imageCredentialProviderConfig: ""
+  imageCredentialProviderConfigYAML: ""
+  imageCredentialProviderBinDir: ""
+  imageCredentialProviderHostFiles: []
+  nodeSelector: {}
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  extraArgs: []
+  extraEnv: []
+  # No limits by default so atelet can scale with the actors running on its node.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+
+atenetRouter:
+  enabled: true
+  replicas: 1
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  # Empty denies all external ingress into actors.
+  ingressAllowedSPIFFEIDs: []
+  # Keep at 15s or less with Envoy so graceful drain finishes inside the 60s termination grace period.
+  requestParking:
+    budget: "5s"
+  # Used by AgentGateway only.
+  requestTimeout: "60s"
+  nodeSelector: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+  # Used by Envoy only.
+  atenet:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+
+atenetEgress:
+  enabled: true
+  replicas: 1
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  # Additional {name, address, cacheTtl} providers; cacheTtl is supported by AgentGateway only.
+  extraCredentialProviders: []
+  # Optional ConfigMap in the release namespace that replaces the image's default upstream HTTPS roots.
+  upstreamCABundle:
+    configMap: ""
+    key: ca.crt
+  # Used by AgentGateway only (RUST_LOG filter).
+  logLevel: info
+  nodeSelector: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+  # Used by Envoy only.
+  atenet:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+  # Used by Envoy only.
+  sdsmint:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 768Mi
+
+credentialProvider:
+  enabled: true
+  replicas: 1
+  serviceAccount:
+    annotations: {}
+    labels: {}
+  podLabels: {}
+  namespacePolicies: []
+  nodeSelector: {}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+sandboxConfigs:
+  validation:
+    enabled: true
+  gvisor:
+    enabled: true
+  microvm:
+    enabled: false
+    # Required as s3://<bucket> or gs://<bucket> when microvm is enabled.
+    assetBucket: ""
+
+# In-cluster Job that creates missing key pools, auth config, and default SandboxConfigs without a CLI.
+bootstrap:
+  enabled: true
+  # Creates only missing Secrets and never rotates existing keys.
+  createKeyPools: true
+  # Ignored when ateApi.authentication sets issuer or jwtProviders explicitly.
+  createAuthConfig: true
+  applySandboxConfigs: true
+  # createIfMissing preserves operator edits; apply uses server-side apply to keep defaults in sync.
+  sandboxConfigMode: createIfMissing
+  # ES256 (default) or RS256.
+  actorJWTAlgorithm: ES256
+  caValidityDays: 365
+  # Omitted by default so GitOps controllers do not recreate TTL-deleted Jobs in a loop.
+  ttlSecondsAfterFinished: null
+  backoffLimit: 6
+  image: docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+  nodeSelector: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+# Throwaway single-replica PostgreSQL and RustFS for local clusters and CI; unsupported for production.
+dev:
+  enabled: false
+  postgres:
+    enabled: true
+    image: docker.io/library/postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+    database: atepg
+    storage: 1Gi
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "2"
+        memory: 1Gi
+    nodeSelector: {}
+  rustfs:
+    enabled: true
+    image: docker.io/rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+    bucket: ate-snapshots
+    accessKey: rustfsadmin
+    secretKey: rustfsadmin
+    storage: 1Gi
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    nodeSelector: {}

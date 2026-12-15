@@ -1,0 +1,226 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Zero-CLI Bootstrap Job
+templates:
+- bootstrap.yaml
+- default-sandboxconfigs.yaml
+release:
+  name: custom
+  namespace: custom-system
+tests:
+- it: renders a plain hash-named hardened Job with no Helm hooks and no TTL by default
+  template: bootstrap.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - matchRegex:
+      path: metadata.name
+      pattern: '^custom-bootstrap-[0-9a-f]{8}$'
+  - equal:
+      path: metadata.namespace
+      value: custom-system
+  - notExists:
+      path: metadata.annotations["helm.sh/hook"]
+  - notExists:
+      path: spec.ttlSecondsAfterFinished
+  - equal:
+      path: spec.backoffLimit
+      value: 6
+  - equal:
+      path: spec.template.spec.securityContext.runAsNonRoot
+      value: true
+  - equal:
+      path: spec.template.spec.securityContext.runAsUser
+      value: 65532
+  - equal:
+      path: spec.template.spec.securityContext.runAsGroup
+      value: 65532
+  - equal:
+      path: spec.template.spec.securityContext.seccompProfile.type
+      value: RuntimeDefault
+  - equal:
+      path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+      value: true
+  - equal:
+      path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+      value: false
+  - equal:
+      path: spec.template.spec.containers[0].securityContext.capabilities.drop
+      value: [ALL]
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: HOME
+        value: /tmp
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: TMPDIR
+        value: /tmp
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: PYTHONDONTWRITEBYTECODE
+        value: "1"
+- it: supports setting ttlSecondsAfterFinished explicitly
+  template: bootstrap.yaml
+  set:
+    bootstrap.ttlSecondsAfterFinished: 300
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - equal:
+      path: spec.ttlSecondsAfterFinished
+      value: 300
+- it: rewrites the bootstrap image onto global.imageRegistry
+  template: bootstrap.yaml
+  set:
+    global.imageRegistry: mirror.example.com
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - matchRegex:
+      path: spec.template.spec.containers[0].image
+      pattern: '^mirror\.example\.com/library/python:3\.12-slim@sha256:'
+- it: renders nothing when bootstrap.enabled is false
+  template: bootstrap.yaml
+  set:
+    bootstrap.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: renders nothing when every bootstrap task is disabled
+  template: bootstrap.yaml
+  set:
+    bootstrap.createKeyPools: false
+    bootstrap.createAuthConfig: false
+    bootstrap.applySandboxConfigs: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: renders nothing when auth config is declarative and key pools and sandbox configs are off
+  template: bootstrap.yaml
+  set:
+    bootstrap.createKeyPools: false
+    bootstrap.applySandboxConfigs: false
+    ateApi.authentication.issuer: https://kubernetes.default.svc
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: drops all Secret RBAC when createKeyPools is false
+  template: bootstrap.yaml
+  set:
+    bootstrap.createKeyPools: false
+    bootstrap.createAuthConfig: false
+    bootstrap.applySandboxConfigs: true
+  asserts:
+  - not: true
+    containsDocument:
+      kind: Role
+      apiVersion: rbac.authorization.k8s.io/v1
+      any: true
+  - not: true
+    containsDocument:
+      kind: RoleBinding
+      apiVersion: rbac.authorization.k8s.io/v1
+      any: true
+  - containsDocument:
+      kind: ClusterRole
+      apiVersion: rbac.authorization.k8s.io/v1
+      any: true
+- it: drops podcert namespace Role when podcertificateController is disabled
+  template: bootstrap.yaml
+  set:
+    podcertificateController.enabled: false
+  asserts:
+  - not: true
+    containsDocument:
+      kind: Role
+      apiVersion: rbac.authorization.k8s.io/v1
+      namespace: podcertificate-controller-system
+      any: true
+  - containsDocument:
+      kind: Role
+      apiVersion: rbac.authorization.k8s.io/v1
+      namespace: custom-system
+      any: true
+- it: omits default-sandboxconfigs volume and ClusterRole when sandboxConfigs are off
+  template: bootstrap.yaml
+  set:
+    sandboxConfigs.gvisor.enabled: false
+    sandboxConfigs.microvm.enabled: false
+  asserts:
+  - not: true
+    containsDocument:
+      kind: ClusterRole
+      apiVersion: rbac.authorization.k8s.io/v1
+      any: true
+  - not: true
+    containsDocument:
+      kind: ClusterRoleBinding
+      apiVersion: rbac.authorization.k8s.io/v1
+      any: true
+  - notContains:
+      path: spec.template.spec.volumes
+      content:
+        configMap:
+          name: custom-default-sandboxconfigs
+      any: true
+    documentSelector:
+      path: kind
+      value: Job
+- it: grants patch and update on sandboxconfigs only when sandboxConfigMode is apply
+  template: bootstrap.yaml
+  set:
+    bootstrap.sandboxConfigMode: apply
+  documentSelector:
+    path: kind
+    value: ClusterRole
+  asserts:
+  - contains:
+      path: rules
+      content:
+        apiGroups: [ate.dev]
+        resources: [sandboxconfigs]
+        verbs: [get, list, create, patch, update]
+- it: disables auth config creation when ateApi.authentication.issuer is set
+  template: bootstrap.yaml
+  set:
+    ateApi.authentication.issuer: https://kubernetes.default.svc
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: BOOTSTRAP_CREATE_AUTH_CONFIG
+        value: "false"
+- it: disables auth config creation when ateApi.enabled is false
+  template: bootstrap.yaml
+  set:
+    ateApi.enabled: false
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: BOOTSTRAP_CREATE_AUTH_CONFIG
+        value: "false"

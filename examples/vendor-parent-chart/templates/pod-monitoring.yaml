@@ -1,0 +1,18 @@
+{{- if .Values.monitoring.enabled }}
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: {{ printf "%s-substrate-metrics" .Release.Name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  selector:
+    matchLabels:
+      platform: {{ ((.Values.substrate | default dict).podLabels | default dict).platform | default "my-substrate-platform" | quote }}
+  endpoints:
+    - port: {{ .Values.monitoring.metricsPort }}
+      interval: {{ .Values.monitoring.scrapeInterval | quote }}
+      path: /metrics
+{{- end }}

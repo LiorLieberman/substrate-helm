@@ -1,0 +1,63 @@
+# Single-release Flux GitRepository + HelmRelease for Agent Substrate.
+# No dependsOn chain across multiple releases required.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: substrate-helm
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: https://github.com/LiorLieberman/substrate-helm.git
+  ref:
+    branch: main
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: substrate
+  namespace: ate-system
+spec:
+  interval: 10m
+  releaseName: substrate
+  chart:
+    spec:
+      chart: charts/substrate
+      sourceRef:
+        kind: GitRepository
+        name: substrate-helm
+        namespace: flux-system
+      reconcileStrategy: Revision
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  values:
+    atenetDataPlane: envoy
+    ateApi:
+      replicas: 2
+      snapshotLocation: gs://my-substrate-snapshots/
+      serviceAccount:
+        annotations:
+          iam.gke.io/gcp-service-account: substrate-control@my-gcp-project.iam.gserviceaccount.com
+    atelet:
+      serviceAccount:
+        annotations:
+          iam.gke.io/gcp-service-account: substrate-node@my-gcp-project.iam.gserviceaccount.com
+    objectStorePlugin:
+      transferServiceAccount: substrate-transfer@my-gcp-project.iam.gserviceaccount.com
+    postgres:
+      readWriteConnectionStringSecretRef:
+        name: substrate-postgres-readwrite
+        key: readWriteConnectionString
+      ownerConnectionStringSecretRef:
+        name: substrate-postgres-owner
+        key: ownerConnectionString
+    # Leave ttlSecondsAfterFinished unset (default) so Flux does not treat a
+    # TTL-deleted bootstrap Job as drift.
+    bootstrap:
+      enabled: true
+      createKeyPools: true
+      applySandboxConfigs: true

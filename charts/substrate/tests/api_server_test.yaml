@@ -1,0 +1,304 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: API server
+templates:
+- ate-api-server.yaml
+- ate-api-server-envvars.yaml
+- ate-api-config.yaml
+- ate-api-authentication.yaml
+release:
+  name: custom
+  namespace: custom-system
+# Production renders require a snapshot location and, on GCS, a transfer service account.
+set:
+  ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
+tests:
+- it: probes the API health listener and resolves component identities
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].ports
+      content:
+        name: health
+        containerPort: 9091
+  - equal:
+      path: spec.template.spec.containers[0].readinessProbe.httpGet.port
+      value: health
+  - equal:
+      path: spec.template.spec.containers[0].startupProbe.httpGet.port
+      value: health
+  - equal:
+      path: spec.template.spec.containers[0].livenessProbe.httpGet.port
+      value: health
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --controller-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-ate-controller
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-egress
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --ingress-router-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+- it: gives a gateway role to no client, or to the listed clients only
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    ateApi.ingressRouterSPIFFEIDs: []
+    ateApi.egressGatewaySPIFFEIDs:
+    - spiffe://cluster.local/ns/pep/sa/gateway
+    - spiffe://cluster.local/ns/vault/sa/provider
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --ingress-router-spiffe-id=
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --ingress-router-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/pep/sa/gateway
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/vault/sa/provider
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-egress
+- it: disables gateway SPIFFE IDs and default egress address when gateways are off
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    atenetRouter.enabled: false
+    atenetEgress.enabled: false
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --ingress-router-spiffe-id=
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=
+- it: supplies the required API config and bootstraps the release client
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --config-file=/run/apiconfig.ate.dev/apiconfig.textproto
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --authz-bootstrap-owners=system:serviceaccount:custom-system:custom-ate-client
+  - contains:
+      path: spec.template.spec.containers[0].volumeMounts
+      content:
+        name: api-config
+        mountPath: /run/apiconfig.ate.dev
+        readOnly: true
+  - contains:
+      path: spec.template.spec.volumes
+      content:
+        name: api-config
+        configMap:
+          name: custom-ate-api-config
+- it: configures operator ownership
+  template: ate-api-server.yaml
+  set:
+    ateApi.authorization.bootstrapOwners:
+    - system:serviceaccount:operators:admin
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --authz-bootstrap-owners=system:serviceaccount:operators:admin
+- it: configures API logging in textproto
+  template: ate-api-config.yaml
+  set:
+    ateApi.logLevel: debug
+  asserts:
+  - equal:
+      path: metadata.name
+      value: custom-ate-api-config
+  - equal:
+      path: data["apiconfig.textproto"]
+      value: |
+        logging: { level: "debug" }
+- it: rejects an invalid API log level
+  template: ate-api-config.yaml
+  set:
+    ateApi.logLevel: verbose
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.logLevel must be debug, info, warn, or error
+- it: limits API configuration reads to pools and CSI drivers
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: ClusterRole
+  asserts:
+  - contains:
+      path: rules
+      content:
+        apiGroups: [ate.dev]
+        resources: [workerpools]
+        verbs: [get, watch, list]
+  - contains:
+      path: rules
+      content:
+        apiGroups: [ate.dev]
+        resources: [csidriverconfigs]
+        verbs: [get, watch, list]
+- it: sends actors to the egress gateway of the release by default
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=custom-atenet-egress.custom-system.svc:443
+- it: sends actors to another egress gateway
+  template: ate-api-server.yaml
+  set:
+    ateApi.defaultEgressGatewayAddress: pep.security.svc:8443
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=pep.security.svc:8443
+- it: omits authentication ConfigMap and checksum annotation in auto-discovery mode
+  asserts:
+  - hasDocuments:
+      count: 0
+    template: ate-api-authentication.yaml
+  - notExists:
+      path: spec.template.metadata.annotations["checksum/api-authn"]
+    template: ate-api-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+- it: renders authentication ConfigMap with cluster CA for in-cluster Kubernetes issuer
+  set:
+    ateApi.authentication.issuer: https://kubernetes.default.svc
+  asserts:
+  - isKind:
+      of: ConfigMap
+    template: ate-api-authentication.yaml
+  - equal:
+      path: metadata.name
+      value: ate-api-authentication
+    template: ate-api-authentication.yaml
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'issuer: "?https://kubernetes\.default\.svc"?'
+    template: ate-api-authentication.yaml
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'custom-api\.custom-system\.svc'
+    template: ate-api-authentication.yaml
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'certificateAuthorityFile: "?/var/run/secrets/kubernetes\.io/serviceaccount/ca\.crt"?'
+    template: ate-api-authentication.yaml
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'discoveryTokenFile: "?/var/run/secrets/kubernetes\.io/serviceaccount/token"?'
+    template: ate-api-authentication.yaml
+  - matchRegex:
+      path: spec.template.metadata.annotations["checksum/api-authn"]
+      pattern: '^[0-9a-f]{64}$'
+    template: ate-api-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+- it: omits in-cluster CA and token files for external OIDC issuers
+  template: ate-api-authentication.yaml
+  set:
+    ateApi.authentication.issuer: https://container.googleapis.com/v1/projects/p/locations/us/clusters/c
+  asserts:
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'issuer: "?https://container\.googleapis\.com/v1/projects/p/locations/us/clusters/c"?'
+  - notMatchRegex:
+      path: data["authentication.yaml"]
+      pattern: certificateAuthorityFile
+  - notMatchRegex:
+      path: data["authentication.yaml"]
+      pattern: discoveryTokenFile
+- it: renders explicit jwtProviders in authentication ConfigMap
+  template: ate-api-authentication.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: corp-oidc
+      issuer: https://idp.example.com
+      audiences:
+      - custom-api.custom-system.svc
+  asserts:
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'name: "?corp-oidc"?'
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'issuer: "?https://idp\.example\.com"?'
+- it: rejects setting both ateApi.authentication.issuer and jwtProviders
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.issuer: https://kubernetes.default.svc
+    ateApi.authentication.jwtProviders:
+    - name: corp-oidc
+      issuer: https://idp.example.com
+      audiences:
+      - custom-api.custom-system.svc
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication.issuer and ateApi.authentication.jwtProviders are mutually exclusive: set one or the other"
+- it: rejects a non-HTTPS authentication issuer
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.issuer: http://insecure.example.com
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment"
+- it: rejects an authentication issuer with query or fragment
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.issuer: https://idp.example.com?foo=bar
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment"
+- it: omits all API server resources and skips required validations when ateApi.enabled is false
+  set:
+    ateApi.enabled: false
+    ateApi.snapshotLocation: ""
+    objectStorePlugin.transferServiceAccount: ""
+    postgres.readWriteConnectionStringSecretRef.name: ""
+    postgres.ownerConnectionStringSecretRef.name: ""
+  asserts:
+  - hasDocuments:
+      count: 0
