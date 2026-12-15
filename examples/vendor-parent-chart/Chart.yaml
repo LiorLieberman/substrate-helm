@@ -5,6 +5,6 @@ type: application
 version: 0.1.0
 dependencies:
   - name: substrate
-    version: 1.1.0-rc.3
+    version: 1.1.0-preview.rc.3
     # For published OCI releases, use: oci://ghcr.io/agent-substrate/charts
     repository: "file://../../charts/substrate"

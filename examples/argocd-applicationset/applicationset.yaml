@@ -1,0 +1,58 @@
+# Multi-environment Argo CD ApplicationSet using the Git directory generator.
+# Each subdirectory under environments/<env>/ generates one single-release
+# Substrate Application and layers its values-<env>.yaml on top of the chart's
+# built-in values.yaml (no inline valuesObject, no multi-release ordering).
+#
+# Requires Argo CD >= 2.6 (multi-source Helm valueFiles + goTemplate).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: substrate
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/LiorLieberman/substrate-helm.git
+        revision: main
+        directories:
+          - path: examples/argocd-applicationset/environments/*
+  template:
+    metadata:
+      name: "substrate-{{.path.basename}}"
+    spec:
+      project: default
+      sources:
+        - repoURL: https://github.com/LiorLieberman/substrate-helm.git
+          targetRevision: main
+          path: charts/substrate
+          # When pulling from an OCI chart registry instead of Git, replace
+          # repoURL/targetRevision/path above with:
+          # repoURL: ghcr.io/agent-substrate/charts
+          # chart: substrate
+          # targetRevision: 1.1.0-preview.rc.3
+          helm:
+            releaseName: substrate
+            valueFiles:
+              # Helm loads charts/substrate/values.yaml automatically; this file
+              # supplies only the overrides for the matched environment.
+              - "$values/{{.path.path}}/values-{{.path.basename}}.yaml"
+        - repoURL: https://github.com/LiorLieberman/substrate-helm.git
+          targetRevision: main
+          ref: values
+      destination:
+        # Maps each environment directory to a matching Argo CD cluster name
+        # (Substrate owns cluster-scoped CRDs and ClusterTrustBundles, so run
+        # one release per cluster). For a single local cluster, replace `name`
+        # with `server: https://kubernetes.default.svc`.
+        name: "{{.path.basename}}"
+        namespace: ate-system
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
+          # ServerSideApply handles large Substrate CRDs without annotation limits.
+          - ServerSideApply=true

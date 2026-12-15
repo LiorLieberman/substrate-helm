@@ -803,13 +803,16 @@ class TestDevModeContracts(unittest.TestCase):
 
 class TestExamplesAndVendorParentChart(unittest.TestCase):
     def test_example_value_files_render_cleanly(self):
-        for name in (
-            "values-kind-dev.yaml",
-            "values-production-gcs.yaml",
-            "values-production-s3.yaml",
-        ):
-            path = EXAMPLES_DIR / name
-            with self.subTest(example=name):
+        value_paths = [
+            CHART_DIR / "values-example.yaml",
+            EXAMPLES_DIR / "values-kind-dev.yaml",
+            EXAMPLES_DIR / "values-production-gcs.yaml",
+            EXAMPLES_DIR / "values-production-s3.yaml",
+            EXAMPLES_DIR / "argocd-applicationset" / "environments" / "staging" / "values-staging.yaml",
+            EXAMPLES_DIR / "argocd-applicationset" / "environments" / "production" / "values-production.yaml",
+        ]
+        for path in value_paths:
+            with self.subTest(example=str(path.relative_to(REPO_ROOT))):
                 self.assertTrue(path.is_file(), f"Missing example file: {path}")
                 docs, _, _ = helm_template(value_files=[path])
                 self.assertGreater(len(docs), 0)
@@ -820,6 +823,31 @@ class TestExamplesAndVendorParentChart(unittest.TestCase):
             d for d in yaml.safe_load_all((EXAMPLES_DIR / "argocd-application.yaml").read_text()) if d
         ]
         self.assertIn("Application", {d.get("kind") for d in argo_docs})
+        app_sources = argo_docs[0]["spec"]["sources"]
+        app_helm = app_sources[0]["helm"]
+        self.assertIn("valueFiles", app_helm)
+        self.assertNotIn("valuesObject", app_helm)
+
+        appset_dir = EXAMPLES_DIR / "argocd-applicationset"
+        appset_docs = [
+            d for d in yaml.safe_load_all((appset_dir / "applicationset.yaml").read_text()) if d
+        ]
+        self.assertEqual([d.get("kind") for d in appset_docs], ["ApplicationSet"])
+        appset = appset_docs[0]
+        self.assertTrue(appset["spec"].get("goTemplate"))
+        self.assertIn("directories", appset["spec"]["generators"][0]["git"])
+        tpl_helm = appset["spec"]["template"]["spec"]["sources"][0]["helm"]
+        self.assertEqual(
+            tpl_helm.get("valueFiles"),
+            ["$values/{{.path.path}}/values-{{.path.basename}}.yaml"],
+        )
+        self.assertNotIn("valuesObject", tpl_helm)
+
+        env_dirs = sorted(p for p in (appset_dir / "environments").iterdir() if p.is_dir())
+        self.assertGreaterEqual(len(env_dirs), 2)
+        for env_dir in env_dirs:
+            self.assertTrue((env_dir / f"values-{env_dir.name}.yaml").is_file())
+
         flux_docs = [
             d for d in yaml.safe_load_all((EXAMPLES_DIR / "flux-helmrelease.yaml").read_text()) if d
         ]

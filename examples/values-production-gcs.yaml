@@ -1,11 +1,9 @@
-# Production values example for Google Cloud Storage (GKE with Workload Identity).
-# Pre-create the PostgreSQL connection Secrets (and optional postgres-server-ca
-# Secret for server TLS verification) in the release namespace before installing.
-
-atenetDataPlane: envoy
+# Production overrides for Google Cloud Storage (GKE with Workload Identity).
+# Layered on charts/substrate/values.yaml; contains only values that differ from defaults.
+# Pre-create the PostgreSQL connection Secrets (default names in values.yaml, or
+# override postgres.*ConnectionStringSecretRef.name below) in the release namespace.
 
 ateApi:
-  replicas: 2
   snapshotLocation: gs://my-substrate-snapshots/
   # Declarative auth config skips bootstrap OIDC auto-discovery.
   authentication:
@@ -20,30 +18,15 @@ atelet:
       iam.gke.io/gcp-service-account: substrate-node@my-gcp-project.iam.gserviceaccount.com
 
 objectStorePlugin:
-  # Required for GCS snapshot transfers between the API server and nodes.
   transferServiceAccount: substrate-transfer@my-gcp-project.iam.gserviceaccount.com
 
-postgres:
-  clientCertificates:
-    enabled: false
-  readWriteConnectionStringSecretRef:
-    name: substrate-postgres-readwrite
-    key: readWriteConnectionString
-  ownerConnectionStringSecretRef:
-    name: substrate-postgres-owner
-    key: ownerConnectionString
-  readWriteRole: substrate_readwrite
-  ownerRole: substrate_owner
-  schema: substrate
-
-# Set bootstrap.createKeyPools=false if Vault or External Secrets Operator
-# pre-provisions the 7 CA and JWT pool Secrets externally.
-bootstrap:
-  enabled: true
-  createKeyPools: true
-  applySandboxConfigs: true
-  sandboxConfigMode: createIfMissing
-
-# Optional OTLP telemetry export.
+# Optional overrides (uncomment when differing from charts/substrate/values.yaml):
+# postgres:
+#   readWriteConnectionStringSecretRef:
+#     name: substrate-postgres-readwrite-prod
+#   ownerConnectionStringSecretRef:
+#     name: substrate-postgres-owner-prod
+# bootstrap:
+#   createKeyPools: false # when Vault or External Secrets Operator manages key pools
 # otel:
 #   endpoint: http://otel-collector.monitoring.svc:4317

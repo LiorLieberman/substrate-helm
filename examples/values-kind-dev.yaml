@@ -1,11 +1,9 @@
-# Local kind and development values example.
+# Local kind and development overrides (layered on charts/substrate/values.yaml).
 # WARNING: dev.enabled=true deploys single-replica throwaway PostgreSQL and
 # RustFS with static dev credentials. Unsupported for production.
 
 dev:
   enabled: true
-
-atenetDataPlane: envoy
 
 # Trim control-plane replicas so the full stack fits comfortably on a single kind node.
 ateApi:
@@ -13,9 +11,3 @@ ateApi:
 
 ateIdpServer:
   replicas: 1
-
-bootstrap:
-  enabled: true
-  createKeyPools: true
-  createAuthConfig: true
-  applySandboxConfigs: true

@@ -1,0 +1,37 @@
+# Production overrides layered on top of charts/substrate/values.yaml.
+# Contains only settings that differ from the chart defaults.
+
+ateApi:
+  replicas: 3
+  snapshotLocation: gs://my-substrate-snapshots-prod/
+  authentication:
+    issuer: https://container.googleapis.com/v1/projects/my-prod-project/locations/us-central1/clusters/production
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: substrate-control@my-prod-project.iam.gserviceaccount.com
+
+ateIdpServer:
+  replicas: 3
+
+atenetRouter:
+  replicas: 2
+
+atenetEgress:
+  replicas: 2
+
+atelet:
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: substrate-node@my-prod-project.iam.gserviceaccount.com
+
+objectStorePlugin:
+  transferServiceAccount: substrate-transfer@my-prod-project.iam.gserviceaccount.com
+
+postgres:
+  readWriteConnectionStringSecretRef:
+    name: substrate-postgres-readwrite-prod
+  ownerConnectionStringSecretRef:
+    name: substrate-postgres-owner-prod
+
+otel:
+  endpoint: http://otel-collector.monitoring.svc:4317

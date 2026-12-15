@@ -1,6 +1,6 @@
 # substrate
 
-**Preview:** Version `1.1.0-rc.3` is an install-only preview of a single flat Helm chart for Agent Substrate. Upgrades across minor releases (1.1 to 1.2) are not yet supported.
+**Preview:** Chart `1.1.0-preview.rc.3` (Substrate `v1.1.0-rc.3`) is an install-only preview of a single flat Helm chart for Agent Substrate. Upgrades across minor releases (1.1 to 1.2) are not yet supported.
 
 This chart installs the full Agent Substrate stack in one Helm release: CRDs, `podcertificate-controller` (in its companion namespace), `ate-api-server`, `ate-idp-server`, `ate-controller`, `atelet`, `atenet-router`, `atenet-egress`, `k8s-credential-provider`, NetworkPolicies, and an optional in-cluster bootstrap Job. It contains no subcharts, no Helm hooks, and no `lookup` calls, so it works identically with `helm install`, `helm template | kubectl apply`, Argo CD, and Flux.
 
@@ -25,6 +25,14 @@ helm install substrate ./charts/substrate \
 ```
 
 No `ate-setup` or helper scripts are needed. Note that Helm v3 requires `--wait-for-jobs` alongside `--wait` so Helm waits for the `batch/v1` bootstrap and bucket-init Jobs to complete.
+
+## Values Files Convention
+
+| File | Purpose |
+|---|---|
+| `values.yaml` | The chart's defaults. Helm loads this automatically. Contains shared settings that work across environments, such as resource defaults, probe settings, and feature toggles. |
+| `values-<env>.yaml` | A small override file for a specific environment, such as `values-staging.yaml` or `values-production.yaml`. Contains only what differs from the defaults, such as replica counts, hostnames, or references to environment-specific Secrets. |
+| `values-example.yaml` | A commented reference for chart consumers (`charts/substrate/values-example.yaml`). Shows what users need to provide, which settings are optional, and how to configure common features. Helm loads it only if explicitly passed with `-f`. |
 
 ## Production Install
 
@@ -103,7 +111,7 @@ By default (`bootstrap.enabled: true`), the chart deploys a plain `batch/v1` Job
 
 ## GitOps and Parent-Chart Composition
 
-- **Argo CD / Flux**: Point a single Argo CD `Application` or Flux `HelmRelease` at `charts/substrate`. `bootstrap.ttlSecondsAfterFinished` is omitted (`null`) by default so GitOps controllers do not recreate completed Jobs in a loop. See `examples/argocd-application.yaml` and `examples/flux-helmrelease.yaml`.
+- **Argo CD / Flux**: Point a single Argo CD `Application` (or multi-environment `ApplicationSet` with the Git directory generator) or Flux `HelmRelease` at `charts/substrate`. `bootstrap.ttlSecondsAfterFinished` is omitted (`null`) by default so GitOps controllers do not recreate completed Jobs in a loop. See `examples/argocd-application.yaml`, `examples/argocd-applicationset/`, and `examples/flux-helmrelease.yaml`.
 - **Streamed manifests**: `helm template substrate ./charts/substrate ... | kubectl apply -f -` works directly; the companion namespace renders first (`00-podcertificate-namespace.yaml`).
 - **Parent-chart extensibility**: Add `substrate` as a single dependency in your parent `Chart.yaml`, nest all Substrate settings under `substrate:` in `values.yaml`, and place vendor-specific templates (such as `PodMonitoring`, Cloud SQL proxy, or custom `NetworkPolicy` objects) in your parent `templates/` directory. See `examples/vendor-parent-chart/`.
 

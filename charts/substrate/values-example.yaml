@@ -1,0 +1,147 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Reference values file for chart consumers.
+# Helm does NOT load this file automatically; pass it explicitly with:
+#   helm install substrate ./charts/substrate -n ate-system --create-namespace -f values-staging.yaml
+#
+# Copy the sections you need into a small values-<env>.yaml override file and
+# keep only what differs from charts/substrate/values.yaml (shared defaults).
+
+# ---------------------------------------------------------------------------
+# REQUIRED for non-dev installs (when dev.enabled is false)
+# ---------------------------------------------------------------------------
+
+ateApi:
+  # Required. Cluster-wide snapshot bucket URI.
+  # Note: Substrate uses the gs://<bucket>/<prefix> URI format for both GCS and S3 backends.
+  snapshotLocation: gs://REPLACE_WITH_SNAPSHOT_BUCKET/
+
+  # Optional: scale API server replicas per environment (chart default: 2).
+  # replicas: 3
+
+  # Optional: increase verbosity in lower environments (chart default: info).
+  # logLevel: debug
+
+  # Optional: set issuer OR jwtProviders to render ConfigMap/ate-api-authentication
+  # declaratively instead of using bootstrap OIDC auto-discovery.
+  # authentication:
+  #   issuer: https://container.googleapis.com/v1/projects/my-project/locations/us-central1/clusters/my-cluster
+  #   jwtProviders: []
+
+  # Optional: Workload Identity / IRSA annotations for the control plane.
+  # serviceAccount:
+  #   annotations:
+  #     iam.gke.io/gcp-service-account: substrate-control@my-project.iam.gserviceaccount.com
+
+objectStorePlugin:
+  # Required when using the default GCS backend (omit when ATE_STORAGE_BACKEND=s3).
+  transferServiceAccount: REPLACE_WITH_TRANSFER_SA@my-project.iam.gserviceaccount.com
+
+  # Optional: switch from GCS to Amazon S3 or S3-compatible storage.
+  # Keep ATE_STORAGE_BACKEND here (not inside credentialsSecret) so the chart
+  # skips the GCS-only transferServiceAccount check at template time.
+  # extraEnv:
+  #   - name: ATE_STORAGE_BACKEND
+  #     value: s3
+  #   - name: AWS_REGION
+  #     value: us-east-1
+  # credentialsSecret: substrate-s3-credentials # optional when using IRSA
+
+# ---------------------------------------------------------------------------
+# OPTIONAL: PostgreSQL overrides
+# ---------------------------------------------------------------------------
+# Pre-create both connection string Secrets in the release namespace before
+# installing (and optional Secret/postgres-server-ca with key server-ca.pem for
+# TLS verification). Only set fields below that differ from values.yaml defaults.
+#
+# postgres:
+#   readWriteConnectionStringSecretRef:
+#     name: substrate-postgres-readwrite-prod
+#     key: readWriteConnectionString
+#   ownerConnectionStringSecretRef:
+#     name: substrate-postgres-owner-prod
+#     key: ownerConnectionString
+#   # Enable only when PostgreSQL authenticates clients with projected pod certs.
+#   clientCertificates:
+#     enabled: true
+
+# ---------------------------------------------------------------------------
+# OPTIONAL: Common environment overrides
+# ---------------------------------------------------------------------------
+
+# Gateway data plane: envoy (default) or agentgateway.
+# atenetDataPlane: agentgateway
+
+# Mirror registry and pull secrets shared across all images in this release.
+# global:
+#   imageRegistry: us-central1-docker.pkg.dev/my-project/mirror
+#   imagePullSecrets:
+#     - name: regcred
+
+# Extra labels/annotations attached to every pod (cannot set podLabels.app).
+# podLabels:
+#   environment: staging
+# podAnnotations: {}
+
+# Component feature gates (for example ["ExternalVolumes"] or ["ALL"]).
+# preview: []
+
+# Node-agent identity and scheduling.
+# atelet:
+#   serviceAccount:
+#     annotations:
+#       iam.gke.io/gcp-service-account: substrate-node@my-project.iam.gserviceaccount.com
+
+# Scale data-plane gateways and IdP servers for higher-traffic environments.
+# ateIdpServer:
+#   replicas: 3
+# atenetRouter:
+#   replicas: 2
+# atenetEgress:
+#   replicas: 2
+
+# Export OTLP traces, metrics, and logs (empty disables OTLP export).
+# otel:
+#   endpoint: http://otel-collector.monitoring.svc:4317
+
+# Enable the microVM SandboxConfig template (gvisor-default is enabled by default).
+# sandboxConfigs:
+#   microvm:
+#     enabled: true
+#     assetBucket: gs://REPLACE_WITH_MICROVM_ASSETS_BUCKET
+
+# ---------------------------------------------------------------------------
+# OPTIONAL: Zero-CLI bootstrap opt-out (enabled by default)
+# ---------------------------------------------------------------------------
+# The bootstrap Job creates missing CA/JWT pool Secrets (never rotating existing
+# keys), optional auth config, and default SandboxConfigs.
+#
+# bootstrap:
+#   # Set false when Vault, External Secrets Operator, or ate-setup manages the
+#   # 7 key-pool Secrets externally (drops all Secret RBAC).
+#   createKeyPools: false
+#   # Set false to disable the bootstrap Job, ServiceAccount, and RBAC entirely.
+#   enabled: false
+#   # "createIfMissing" (default) preserves manual edits; "apply" keeps defaults synced.
+#   sandboxConfigMode: apply
+
+# ---------------------------------------------------------------------------
+# OPTIONAL: Local / CI throwaway dependencies (UNSUPPORTED for production)
+# ---------------------------------------------------------------------------
+# Deploys single-replica PostgreSQL and RustFS with static dev credentials and
+# removes the snapshotLocation / transferServiceAccount requirement above.
+#
+# dev:
+#   enabled: true

@@ -1,0 +1,29 @@
+# Staging overrides layered on top of charts/substrate/values.yaml.
+# Contains only settings that differ from the chart defaults.
+
+ateApi:
+  replicas: 1
+  logLevel: debug
+  snapshotLocation: gs://my-substrate-snapshots-staging/
+  authentication:
+    issuer: https://container.googleapis.com/v1/projects/my-staging-project/locations/us-central1/clusters/staging
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: substrate-control@my-staging-project.iam.gserviceaccount.com
+
+ateIdpServer:
+  replicas: 1
+
+atelet:
+  serviceAccount:
+    annotations:
+      iam.gke.io/gcp-service-account: substrate-node@my-staging-project.iam.gserviceaccount.com
+
+objectStorePlugin:
+  transferServiceAccount: substrate-transfer@my-staging-project.iam.gserviceaccount.com
+
+postgres:
+  readWriteConnectionStringSecretRef:
+    name: substrate-postgres-readwrite-staging
+  ownerConnectionStringSecretRef:
+    name: substrate-postgres-owner-staging

@@ -1,4 +1,4 @@
-Agent Substrate {{ .Chart.AppVersion }} installed (release {{ .Release.Name | quote }} in namespace {{ .Release.Namespace | quote }})
+Agent Substrate {{ .Chart.AppVersion }} installed (chart {{ .Chart.Version }} - PREVIEW, install-only; release {{ .Release.Name | quote }} in namespace {{ .Release.Namespace | quote }})
 {{- if or .Values.atenetRouter.enabled .Values.atenetEgress.enabled }}
 Data plane: {{ .Values.atenetDataPlane }}
 {{- end }}

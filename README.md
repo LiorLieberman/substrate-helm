@@ -4,7 +4,7 @@ Single flat Helm chart (`charts/substrate`) for deploying [Agent Substrate](http
 
 Instead of splitting Substrate across three separate Helm releases (`substrate-base`, `substrate-apiserver`, and `substrate-runtime`), this repository packages the full stack into one flat chart with no subcharts, no Helm hooks, and no `lookup` calls. Operators can point `helm`, Argo CD, or Flux at one chart, supply values, and bring up a working cluster directly.
 
-> **Preview:** `1.1.0-rc.3` is an install-only preview. Upgrades across minor releases (1.1 to 1.2) are not yet supported.
+> **Preview:** Chart `1.1.0-preview.rc.3` (Substrate `v1.1.0-rc.3`) is an install-only preview. Upgrades across minor releases (1.1 to 1.2) are not yet supported.
 
 ## Kubernetes Prerequisites
 
@@ -37,6 +37,14 @@ helm install substrate ./charts/substrate \
   --wait --wait-for-jobs
 ```
 
+## Values Files Convention
+
+| File | Purpose |
+|---|---|
+| `values.yaml` | The chart's defaults. Helm loads this automatically. Contains shared settings that work across environments, such as resource defaults, probe settings, and feature toggles. |
+| `values-<env>.yaml` | A small override file for a specific environment, such as `values-staging.yaml` or `values-production.yaml`. Contains only what differs from the defaults, such as replica counts, hostnames, or references to environment-specific Secrets. |
+| `values-example.yaml` | A commented reference for chart consumers ([`charts/substrate/values-example.yaml`](charts/substrate/values-example.yaml)). Shows what users need to provide, which settings are optional, and how to configure common features. Helm loads it only if explicitly passed with `-f`. |
+
 ## Production Install
 
 Leave `dev.enabled: false` (the default), pre-create your external PostgreSQL connection Secrets (`substrate-postgres-readwrite` and `substrate-postgres-owner`) in the release namespace, and pass values for your object store:
@@ -59,9 +67,10 @@ See [`charts/substrate/README.md`](charts/substrate/README.md) for PostgreSQL pr
 
 ## GitOps (Argo CD and Flux)
 
-Point a single GitOps resource directly at `charts/substrate`—no App-of-Apps wrapper, sync-wave hacks, or multi-release `dependsOn` chains are needed:
+Point a single GitOps resource directly at `charts/substrate`—no App-of-Apps wrapper, sync-wave hacks, or multi-release `dependsOn` chains are needed. Both Argo CD examples layer `values-<env>.yaml` files via multi-source `valueFiles` rather than inline `valuesObject`:
 
-- Argo CD: [`examples/argocd-application.yaml`](examples/argocd-application.yaml)
+- Argo CD (single environment): [`examples/argocd-application.yaml`](examples/argocd-application.yaml)
+- Argo CD (multi-environment `ApplicationSet` with Git directory generator): [`examples/argocd-applicationset/`](examples/argocd-applicationset/)
 - Flux: [`examples/flux-helmrelease.yaml`](examples/flux-helmrelease.yaml)
 
 Because the chart uses plain Kubernetes resources (no Helm hooks, no `lookup`) and omits `ttlSecondsAfterFinished` on Jobs by default, Argo CD and Flux reconcile cleanly without recreate loops.

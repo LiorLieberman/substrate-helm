@@ -1,5 +1,7 @@
 # Single-release Argo CD Application for Agent Substrate.
-# No App-of-Apps wrapper, sync-wave ordering, or multi-release chaining required.
+# Uses a values-<env>.yaml override file instead of inline valuesObject, and
+# requires no App-of-Apps wrapper, sync-wave ordering, or multi-release chaining.
+# For managing multiple environments automatically, see examples/argocd-applicationset/.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -7,43 +9,24 @@ metadata:
   namespace: argocd
 spec:
   project: default
-  source:
-    repoURL: https://github.com/LiorLieberman/substrate-helm.git
-    targetRevision: main
-    path: charts/substrate
-    # When pulling from an OCI chart registry instead of Git:
-    # repoURL: ghcr.io/agent-substrate/charts
-    # chart: substrate
-    # targetRevision: 1.1.0-rc.3
-    helm:
-      releaseName: substrate
-      valuesObject:
-        atenetDataPlane: envoy
-        ateApi:
-          replicas: 2
-          snapshotLocation: gs://my-substrate-snapshots/
-          serviceAccount:
-            annotations:
-              iam.gke.io/gcp-service-account: substrate-control@my-gcp-project.iam.gserviceaccount.com
-        atelet:
-          serviceAccount:
-            annotations:
-              iam.gke.io/gcp-service-account: substrate-node@my-gcp-project.iam.gserviceaccount.com
-        objectStorePlugin:
-          transferServiceAccount: substrate-transfer@my-gcp-project.iam.gserviceaccount.com
-        postgres:
-          readWriteConnectionStringSecretRef:
-            name: substrate-postgres-readwrite
-            key: readWriteConnectionString
-          ownerConnectionStringSecretRef:
-            name: substrate-postgres-owner
-            key: ownerConnectionString
-        # Leave ttlSecondsAfterFinished unset (default) so Argo CD does not
-        # recreate completed bootstrap Jobs in a loop.
-        bootstrap:
-          enabled: true
-          createKeyPools: true
-          applySandboxConfigs: true
+  sources:
+    - repoURL: https://github.com/LiorLieberman/substrate-helm.git
+      targetRevision: main
+      path: charts/substrate
+      # When pulling from an OCI chart registry instead of Git, replace
+      # repoURL/targetRevision/path above with:
+      # repoURL: ghcr.io/agent-substrate/charts
+      # chart: substrate
+      # targetRevision: 1.1.0-preview.rc.3
+      helm:
+        releaseName: substrate
+        valueFiles:
+          # Helm loads charts/substrate/values.yaml automatically; this file
+          # supplies only the environment-specific overrides.
+          - $values/examples/values-production-gcs.yaml
+    - repoURL: https://github.com/LiorLieberman/substrate-helm.git
+      targetRevision: main
+      ref: values
   destination:
     server: https://kubernetes.default.svc
     namespace: ate-system

@@ -14,10 +14,14 @@
 
 apiVersion: v2
 name: substrate
-description: Agent Substrate single-chart deployment (CRDs, certificate signers, API server, controller, atelet, gateways, credential provider, and optional zero-CLI bootstrap).
+description: "[PREVIEW] Agent Substrate single-chart deployment (install-only preview; CRDs, certificate signers, API server, controller, atelet, gateways, credential provider, and optional zero-CLI bootstrap)."
 type: application
-version: 1.1.0-rc.3
+version: 1.1.0-preview.rc.3
+# Default image tag when image.tag is empty, so this must stay a real GHCR tag.
 appVersion: "v1.1.0-rc.3"
+annotations:
+  artifacthub.io/prerelease: "true"
+  substrate.dev/stability: preview
 home: https://github.com/agent-substrate/substrate
 sources:
 - https://github.com/agent-substrate/substrate
