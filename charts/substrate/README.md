@@ -15,12 +15,12 @@ Verified on Kubernetes `v1.37.0` (`kindest/node:v1.37.0`; local `kind` testing w
 
 ## Quickstart (Local / Kind)
 
-> **Warning:** `dev.enabled=true` deploys single-replica throwaway PostgreSQL and RustFS instances with static dev credentials (`rustfsadmin`). It is for local development and CI only and is **unsupported for production**.
+> **Warning:** **NOT RECOMMENDED / NOT SUPPORTED for production.** This chart contains no bundled PostgreSQL or object store. For local clusters and CI, use the example wrapper chart in `examples/substrate-dev/`, which composes this chart with throwaway single-replica PostgreSQL and RustFS (static credentials `rustfsadmin`):
 
 ```bash
-helm install substrate ./charts/substrate \
+helm install substrate ./examples/substrate-dev \
+  --dependency-update \
   --namespace ate-system --create-namespace \
-  --set dev.enabled=true \
   --wait --wait-for-jobs
 ```
 
@@ -36,7 +36,7 @@ No `ate-setup` or helper scripts are needed. Note that Helm v3 requires `--wait-
 
 ## Production Install
 
-Leave `dev.enabled: false` (the default) and provide an external PostgreSQL database and object store.
+Provide an external PostgreSQL database and object store.
 
 ### Prerequisites Before Installing in Production
 
@@ -107,7 +107,7 @@ By default (`bootstrap.enabled: true`), the chart deploys a plain `batch/v1` Job
 1. **Secret schema duplication until upstream publishes an `ate-setup` image**: Upstream `v1.1.0-rc.3` does not publish an `ate-setup` container image, and `ate-setup` expects a local git repo root. `files/bootstrap.py` implements the exact `localca.ConcretePool` and `localjwtauthority.ConcretePool` JSON schemas using Python 3 stdlib and OpenSSL 3. Once upstream publishes an `ate-setup` container image, the Job can swap to it without changing chart values.
 2. **Namespace-scoped Secret `create` RBAC**: Kubernetes RBAC cannot restrict `create` by `resourceNames`. When `bootstrap.createKeyPools: true`, the bootstrap ServiceAccount holds namespace-scoped Secret `create` (with `get` restricted to the exact 7 Secret names) in `.Release.Namespace` and `podcertificateController.namespace`. Set `bootstrap.createKeyPools: false` or `bootstrap.enabled: false` if your cluster policy forbids in-cluster Secret creation.
 3. **Create-if-missing without automatic key rotation**: Bootstrap skips any Secret that already exists and never rotates keys. CA and JWT key rotation remains an explicit operator workflow.
-4. **Dev mode is throwaway-only**: `dev.enabled: true` uses single-replica PostgreSQL and RustFS with static credentials (`rustfsadmin`) and is unsupported for production.
+4. **Throwaway dev dependencies stay outside this chart**: `examples/substrate-dev/` wraps this chart with single-replica PostgreSQL and RustFS (static credentials `rustfsadmin`) for local testing and CI only; never use it in production.
 
 ## GitOps and Parent-Chart Composition
 
@@ -154,7 +154,7 @@ See `values.yaml` for inline comments and default resource blocks.
 | `preview` | `[]` | Feature gates for Substrate components (for example `["ExternalVolumes"]` or `["ALL"]`). |
 | `atenetDataPlane` | `envoy` | Gateway data plane: `envoy` or `agentgateway`. |
 | `crds.install` | `true` | Render `SandboxConfig` and `WorkerPool` CRDs (with `helm.sh/resource-policy: keep`). |
-| `networkPolicies.enabled` | `true` | Render NetworkPolicies across all components (including dev RustFS when enabled). |
+| `networkPolicies.enabled` | `true` | Render NetworkPolicies across all components. |
 
 ### Telemetry and Object Store
 
@@ -178,7 +178,7 @@ See `values.yaml` for inline comments and default resource blocks.
 
 | Key | Default | Description |
 |---|---|---|
-| `postgres.clientCertificates.enabled` | `false` | Project mTLS client certificates into `ate-api-server` (auto-enabled when `dev.enabled` and `dev.postgres.enabled`). |
+| `postgres.clientCertificates.enabled` | `false` | Project mTLS client certificates into `ate-api-server`. |
 | `postgres.readWriteConnectionStringSecretRef` | `substrate-postgres-readwrite` / `readWriteConnectionString` | Secret name and key for the runtime PostgreSQL connection string. |
 | `postgres.ownerConnectionStringSecretRef` | `substrate-postgres-owner` / `ownerConnectionString` | Secret name and key for the schema-owner PostgreSQL connection string. |
 | `postgres.readWriteRole` | `substrate_readwrite` | PostgreSQL role assumed by runtime connections. |
@@ -224,7 +224,7 @@ See `values.yaml` for inline comments and default resource blocks.
 | `atenetEgress.logLevel` | `info` | AgentGateway-only `RUST_LOG` filter. |
 | `credentialProvider.{enabled,replicas,namespacePolicies}` | `true`, `1`, `[]` | Bundled `k8s.io` egress credential provider Deployment and policies. |
 
-### SandboxConfigs, Bootstrap, and Dev Mode
+### SandboxConfigs and Bootstrap
 
 | Key | Default | Description |
 |---|---|---|
@@ -240,9 +240,6 @@ See `values.yaml` for inline comments and default resource blocks.
 | `bootstrap.caValidityDays` | `365` | Self-signed CA certificate validity period in days. |
 | `bootstrap.ttlSecondsAfterFinished` | `null` | Omitted by default for GitOps stability; set an integer TTL to auto-clean completed Jobs. |
 | `bootstrap.backoffLimit` | `6` | Retry limit for the bootstrap Job. |
-| `bootstrap.image` | pinned `python:3.12-slim` | Image used by the bootstrap Job and dev RustFS bucket-init Job. |
-| `dev.enabled` | `false` | Deploy throwaway single-replica PostgreSQL and RustFS (**unsupported for production**). |
-| `dev.postgres.*` | `enabled: true`, `database: atepg`, `storage: 1Gi` | Dev PostgreSQL settings (only active when `dev.enabled: true`). |
-| `dev.rustfs.*` | `enabled: true`, `bucket: ate-snapshots`, `storage: 1Gi` | Dev RustFS settings (only active when `dev.enabled: true`). |
+| `bootstrap.image` | pinned `python:3.12-slim` | Image used by the bootstrap Job. |
 
 Each workload component also exposes `serviceAccount.{annotations,labels}`, `podLabels`, `nodeSelector`, and `resources` in `values.yaml`.

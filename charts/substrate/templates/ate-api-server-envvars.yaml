@@ -24,17 +24,14 @@ limitations under the License.
 {{- if not .Values.postgres.ownerConnectionStringSecretRef.name }}
 {{- fail "postgres.ownerConnectionStringSecretRef.name is required" }}
 {{- end }}
-{{- $snapshotLocation := include "substrate.effectiveSnapshotLocation" . }}
+{{- $snapshotLocation := .Values.ateApi.snapshotLocation | default "" }}
 {{- if and (not $snapshotLocation) (not (has "PerTemplateSnapshotLocation" .Values.preview)) (not (has "ALL" .Values.preview)) }}
 {{- fail "ateApi.snapshotLocation is required unless the PerTemplateSnapshotLocation preview is enabled" }}
 {{- end }}
 {{- /* The in-tree plugin requires a transfer service account on GCS; valueFrom entries skip this check. */}}
 {{- $backend := "gcs" }}
-{{- $effectiveExtraEnvYAML := include "substrate.effectiveObjectStoreExtraEnv" . }}
-{{- if $effectiveExtraEnvYAML }}
-{{- range (fromYamlArray $effectiveExtraEnvYAML) }}
+{{- range (.Values.objectStorePlugin.extraEnv | default list) }}
 {{- if eq .name "ATE_STORAGE_BACKEND" }}{{- $backend = .value | default "" }}{{- end }}
-{{- end }}
 {{- end }}
 {{- if and (eq $backend "gcs") (not .Values.objectStorePlugin.transferServiceAccount) (not .Values.objectStorePlugin.control.args) }}
 {{- fail "objectStorePlugin.transferServiceAccount is required on GCS. Set it, or set ATE_STORAGE_BACKEND=s3 in objectStorePlugin.extraEnv" }}

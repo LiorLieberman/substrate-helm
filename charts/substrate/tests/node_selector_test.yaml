@@ -69,8 +69,6 @@ tests:
     atenetEgress.nodeSelector: {pool: system}
     atelet.nodeSelector: {pool: system}
     bootstrap.nodeSelector: {pool: system}
-    dev.postgres.nodeSelector: {pool: system}
-    dev.rustfs.nodeSelector: {pool: system}
   documentSelector:
     path: kind
     value: Deployment
@@ -80,11 +78,10 @@ tests:
   - equal:
       path: spec.template.spec.nodeSelector
       value: {pool: system}
-- it: sets nodeSelector on every Deployment with agentgateway and dev mode
+- it: sets nodeSelector on every Deployment with agentgateway
   set:
     <<: *selectors
     atenetDataPlane: agentgateway
-    dev.enabled: true
   documentSelector:
     path: kind
     value: Deployment
@@ -105,10 +102,8 @@ tests:
   - equal:
       path: spec.template.spec.nodeSelector
       value: {pool: system}
-- it: sets nodeSelector on every Job and dev StatefulSet
-  set:
-    <<: *selectors
-    dev.enabled: true
+- it: sets nodeSelector on every Job
+  set: *selectors
   asserts:
   - equal:
       path: spec.template.spec.nodeSelector
@@ -116,13 +111,5 @@ tests:
     documentSelector:
       path: kind
       value: Job
-      skipEmptyTemplates: true
-      matchMany: true
-  - equal:
-      path: spec.template.spec.nodeSelector
-      value: {pool: system}
-    documentSelector:
-      path: kind
-      value: StatefulSet
       skipEmptyTemplates: true
       matchMany: true

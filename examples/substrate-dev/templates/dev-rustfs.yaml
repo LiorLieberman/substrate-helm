@@ -13,21 +13,25 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */}}
-{{- if eq (include "substrate.devRustfsEnabled" .) "true" }}
-{{- $bucket := .Values.dev.rustfs.bucket | default "" -}}
+{{- if .Values.devRustfs.enabled }}
+{{- $core := .Values.core | default dict -}}
+{{- $coreValues := mergeOverwrite (deepCopy $core) (dict "global" (.Values.global | default dict)) -}}
+{{- $coreCtx := dict "Release" .Release "Values" $coreValues -}}
+{{- $bootstrap := $core.bootstrap | default dict -}}
+{{- $bucket := .Values.devRustfs.bucket | default "" -}}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" $bucket) -}}
-{{- fail (printf "dev.rustfs.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens), got %q" $bucket) -}}
+{{- fail (printf "devRustfs.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens), got %q" $bucket) -}}
 {{- end -}}
-{{- $rustfsName := include "substrate.fullname" (list "rustfs" .) -}}
-{{- $pvcName := include "substrate.fullname" (list "rustfs-data" .) -}}
-{{- $credSecretName := include "substrate.fullname" (list "rustfs-credentials" .) -}}
-{{- $scriptCmName := include "substrate.fullname" (list "rustfs-init-script" .) -}}
+{{- $rustfsName := include "substrate.fullname" (list "rustfs" $coreCtx) -}}
+{{- $pvcName := include "substrate.fullname" (list "rustfs-data" $coreCtx) -}}
+{{- $credSecretName := include "substrate.fullname" (list "rustfs-credentials" $coreCtx) -}}
+{{- $scriptCmName := include "substrate.fullname" (list "rustfs-init-script" $coreCtx) -}}
 {{- $rustfsEndpoint := printf "http://%s.%s.svc:9000" $rustfsName .Release.Namespace -}}
-{{- $initJobImage := include "substrate.thirdPartyImage" (list .Values.bootstrap.image .) -}}
-{{- $initJobPullPolicy := include "substrate.imagePullPolicy" . -}}
-{{- $initJobLabels := include "substrate.podLabels" (list "rustfs-bucket-init" dict .) -}}
-{{- $initJobAnnotations := include "substrate.podAnnotations" (list dict .) -}}
-{{- $initJobPullSecrets := include "substrate.imagePullSecrets" . -}}
+{{- $initJobImage := include "substrate.thirdPartyImage" (list $bootstrap.image $coreCtx) -}}
+{{- $initJobPullPolicy := include "substrate.imagePullPolicy" $coreCtx -}}
+{{- $initJobLabels := include "substrate.podLabels" (list "rustfs-bucket-init" dict $coreCtx) -}}
+{{- $initJobAnnotations := include "substrate.podAnnotations" (list dict $coreCtx) -}}
+{{- $initJobPullSecrets := include "substrate.imagePullSecrets" $coreCtx -}}
 {{- /* Hash every immutable Job field and mounted script so upgrades rotate the Job name instead of failing on immutable spec.template updates. */}}
 {{- $initHashInput := toJson (dict
   "script" (.Files.Get "files/rustfs-init.py")
@@ -42,11 +46,11 @@ limitations under the License.
   "imagePullSecrets" $initJobPullSecrets
   "podLabels" $initJobLabels
   "podAnnotations" $initJobAnnotations
-  "nodeSelector" (.Values.dev.rustfs.nodeSelector | default dict)
-  "resources" (.Values.bootstrap.resources | default dict)
+  "nodeSelector" (.Values.devRustfs.nodeSelector | default dict)
+  "resources" ($bootstrap.resources | default dict)
 ) -}}
 {{- $initHash := sha256sum $initHashInput | trunc 8 -}}
-{{- $initJobPrefix := regexReplaceAll "-+$" (include "substrate.fullname" (list "rustfs-bucket-init" .) | trunc 54) "" -}}
+{{- $initJobPrefix := regexReplaceAll "-+$" (include "substrate.fullname" (list "rustfs-bucket-init" $coreCtx) | trunc 54) "" -}}
 {{- $initJobName := printf "%s-%s" $initJobPrefix $initHash -}}
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -56,12 +60,12 @@ metadata:
 spec:
   accessModes:
   - ReadWriteOnce
-  {{- with .Values.dev.rustfs.storageClassName }}
+  {{- with .Values.devRustfs.storageClassName }}
   storageClassName: {{ . | quote }}
   {{- end }}
   resources:
     requests:
-      storage: {{ .Values.dev.rustfs.storage }}
+      storage: {{ .Values.devRustfs.storage }}
 ---
 apiVersion: v1
 kind: Secret
@@ -70,8 +74,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
 type: Opaque
 stringData:
-  AWS_ACCESS_KEY_ID: {{ .Values.dev.rustfs.accessKey | quote }}
-  AWS_SECRET_ACCESS_KEY: {{ .Values.dev.rustfs.secretKey | quote }}
+  AWS_ACCESS_KEY_ID: {{ .Values.devRustfs.accessKey | quote }}
+  AWS_SECRET_ACCESS_KEY: {{ .Values.devRustfs.secretKey | quote }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -115,15 +119,15 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "rustfs" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list dict .) }}
+        {{- include "substrate.podLabels" (list "rustfs" dict $coreCtx) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list dict $coreCtx) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
       automountServiceAccountToken: false
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
-      {{- with .Values.dev.rustfs.nodeSelector }}
+      {{- with include "substrate.imagePullSecrets" $coreCtx }}{{- . | nindent 6 }}{{- end }}
+      {{- with .Values.devRustfs.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -133,8 +137,8 @@ spec:
         fsGroup: 10001
       containers:
       - name: rustfs
-        image: {{ include "substrate.thirdPartyImage" (list .Values.dev.rustfs.image .) }}
-        imagePullPolicy: {{ include "substrate.imagePullPolicy" . }}
+        image: {{ include "substrate.thirdPartyImage" (list .Values.devRustfs.image $coreCtx) }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $coreCtx }}
         ports:
         - containerPort: 9000
           name: api
@@ -165,7 +169,7 @@ spec:
               name: {{ $credSecretName }}
               key: AWS_SECRET_ACCESS_KEY
         resources:
-          {{- toYaml .Values.dev.rustfs.resources | nindent 10 }}
+          {{- toYaml .Values.devRustfs.resources | nindent 10 }}
         volumeMounts:
         - name: data
           mountPath: /data
@@ -193,7 +197,7 @@ spec:
       automountServiceAccountToken: false
       restartPolicy: OnFailure
       {{- with $initJobPullSecrets }}{{- . | nindent 6 }}{{- end }}
-      {{- with .Values.dev.rustfs.nodeSelector }}
+      {{- with .Values.devRustfs.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -240,7 +244,7 @@ spec:
               name: {{ $credSecretName }}
               key: AWS_SECRET_ACCESS_KEY
         resources:
-          {{- toYaml .Values.bootstrap.resources | nindent 10 }}
+          {{- toYaml ($bootstrap.resources | default dict) | nindent 10 }}
         volumeMounts:
         - name: script
           mountPath: /etc/rustfs-init
@@ -254,7 +258,7 @@ spec:
       - name: tmp
         emptyDir:
           sizeLimit: 16Mi
-{{- if .Values.networkPolicies.enabled }}
+{{- if ($core.networkPolicies | default dict).enabled }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

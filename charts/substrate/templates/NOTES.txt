@@ -9,11 +9,6 @@ Certificate controller namespace: {{ include "substrate.podcertNamespace" . }}
 REQUIRED Kubernetes cluster features:
   - Feature gates: ClusterTrustBundle, ClusterTrustBundleProjection, PodCertificateRequest
   - Runtime API:   certificates.k8s.io/v1beta1
-{{- if .Values.dev.enabled }}
-
-WARNING: dev.enabled=true deploys single-replica throwaway PostgreSQL and/or
-RustFS with static dev credentials. Do not use dev mode in production.
-{{- end }}
 {{- if .Values.bootstrap.enabled }}
 
 In-cluster bootstrap Job is enabled: it creates any missing key-pool Secrets,

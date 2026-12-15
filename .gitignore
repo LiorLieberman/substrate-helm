@@ -2,6 +2,7 @@
 *.tgz
 **/charts/*.tgz
 **/Chart.lock
+examples/substrate-dev/charts/
 examples/vendor-parent-chart/charts/
 
 # Editor and OS files

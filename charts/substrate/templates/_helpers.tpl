@@ -313,53 +313,6 @@ credentialProviders:
 {{- end }}
 {{- end -}}
 
-{{- define "substrate.devPostgresEnabled" -}}
-{{- if and .Values.dev.enabled .Values.dev.postgres.enabled -}}true{{- end -}}
-{{- end -}}
-
-{{- define "substrate.devRustfsEnabled" -}}
-{{- if and .Values.dev.enabled .Values.dev.rustfs.enabled -}}true{{- end -}}
-{{- end -}}
-
-{{- define "substrate.effectivePostgresClientCertificatesEnabled" -}}
-{{- if or .Values.postgres.clientCertificates.enabled (include "substrate.devPostgresEnabled" .) -}}true{{- end -}}
-{{- end -}}
-
-{{- define "substrate.effectiveSnapshotLocation" -}}
-{{- if .Values.ateApi.snapshotLocation -}}
-{{- .Values.ateApi.snapshotLocation -}}
-{{- else if include "substrate.devRustfsEnabled" . -}}
-{{- printf "gs://%s/" .Values.dev.rustfs.bucket -}}
-{{- end -}}
-{{- end -}}
-
-{{- define "substrate.effectiveObjectStoreCredentialsSecret" -}}
-{{- if .Values.objectStorePlugin.credentialsSecret -}}
-{{- .Values.objectStorePlugin.credentialsSecret -}}
-{{- else if include "substrate.devRustfsEnabled" . -}}
-{{- include "substrate.fullname" (list "rustfs-credentials" .) -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
-Effective object-store environment list: explicit objectStorePlugin.extraEnv if
-set, otherwise the dev RustFS S3 variables when dev RustFS is enabled.
-*/}}
-{{- define "substrate.effectiveObjectStoreExtraEnv" -}}
-{{- if .Values.objectStorePlugin.extraEnv -}}
-{{- toYaml .Values.objectStorePlugin.extraEnv -}}
-{{- else if include "substrate.devRustfsEnabled" . -}}
-- name: ATE_STORAGE_BACKEND
-  value: "s3"
-- name: AWS_REGION
-  value: "us-east-1"
-- name: AWS_ENDPOINT_URL
-  value: {{ printf "http://%s.%s.svc:9000" (include "substrate.fullname" (list "rustfs" .)) .Release.Namespace | quote }}
-- name: AWS_S3_USE_PATH_STYLE
-  value: "true"
-{{- end -}}
-{{- end -}}
-
 {{- define "substrate.renderAuthConfig" -}}
 {{- if or .Values.ateApi.authentication.issuer (gt (len (.Values.ateApi.authentication.jwtProviders | default list)) 0) -}}true{{- end -}}
 {{- end -}}

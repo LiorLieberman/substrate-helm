@@ -17,21 +17,22 @@ Verified on Kubernetes `v1.37.0` (`kindest/node:v1.37.0`; local `kind` testing w
 
 ## Quickstart (Local / Kind)
 
-> **Warning:** `dev.enabled=true` deploys single-replica throwaway PostgreSQL and RustFS instances with static credentials (`rustfsadmin`). It is for local clusters and CI only and is **unsupported for production**.
+> **Warning:** **NOT RECOMMENDED / NOT SUPPORTED for production.** [`examples/substrate-dev/`](examples/substrate-dev/) is a thin example wrapper chart that depends on `charts/substrate` (via `alias: core`) and adds single-replica throwaway PostgreSQL and RustFS instances with static credentials (`rustfsadmin`). Keeping them in `examples/substrate-dev/` leaves the released `charts/substrate` chart strictly production-only.
 
 ```bash
-helm install substrate ./charts/substrate \
+helm install substrate ./examples/substrate-dev \
+  --dependency-update \
   --namespace ate-system --create-namespace \
-  --set dev.enabled=true \
   --wait --wait-for-jobs
 ```
 
 With Helm v3, pass `--wait-for-jobs` alongside `--wait` so Helm waits for the `batch/v1` bootstrap and bucket-init Jobs to finish.
 
-You can also pass `examples/values-kind-dev.yaml` to trim control-plane replicas to 1 on smaller local nodes:
+Pass `examples/values-kind-dev.yaml` to trim control-plane replicas to 1 on smaller local nodes:
 
 ```bash
-helm install substrate ./charts/substrate \
+helm install substrate ./examples/substrate-dev \
+  --dependency-update \
   --namespace ate-system --create-namespace \
   -f examples/values-kind-dev.yaml \
   --wait --wait-for-jobs
@@ -47,7 +48,7 @@ helm install substrate ./charts/substrate \
 
 ## Production Install
 
-Leave `dev.enabled: false` (the default), pre-create your external PostgreSQL connection Secrets (`substrate-postgres-readwrite` and `substrate-postgres-owner`) in the release namespace, and pass values for your object store:
+Pre-create your external PostgreSQL connection Secrets (`substrate-postgres-readwrite` and `substrate-postgres-owner`) in the release namespace, and pass values for your object store:
 
 ```bash
 # Google Cloud Storage (GKE Workload Identity)
@@ -99,7 +100,7 @@ Operators using Vault, External Secrets Operator, or `ate-setup` can opt out cle
 1. **Duplicating `ate-setup` Secret schemas until upstream publishes an image**: Upstream `v1.1.0-rc.3` does not publish an `ate-setup` container image (and `ate-setup` currently checks for a repo root). `charts/substrate/files/bootstrap.py` implements the exact `localca.ConcretePool` and `localjwtauthority.ConcretePool` schemas using Python 3 stdlib and OpenSSL 3. Once upstream publishes an `ate-setup` image, the Job can switch to it without changing user values.
 2. **Namespace-scoped Secret `create` RBAC**: Kubernetes RBAC cannot limit `create` by `resourceNames`. When `bootstrap.createKeyPools: true`, the bootstrap ServiceAccount gets namespace-scoped Secret `create` (with `get` scoped to the exact 7 Secret names) in `.Release.Namespace` and `podcertificateController.namespace`. Disable `bootstrap.createKeyPools` or `bootstrap.enabled` if your policy forbids in-cluster Secret creation.
 3. **No automatic key rotation**: Bootstrap checks `GET` before `POST` and never overwrites existing Secrets. Key rotation remains an explicit operator operation.
-4. **Throwaway-only dev mode**: `dev.enabled: true` runs single-replica PostgreSQL and RustFS with static credentials (`rustfsadmin`) for local testing and CI only; never use it in production.
+4. **Throwaway-only dev wrapper chart**: [`examples/substrate-dev/`](examples/substrate-dev/) runs single-replica PostgreSQL and RustFS with static credentials (`rustfsadmin`) for local testing and CI only; never use it in production.
 
 ## Migrating from Upstream PR 4149 (Three Charts)
 
@@ -112,8 +113,9 @@ Operators using Vault, External Secrets Operator, or `ate-setup` can opt out cle
 ## Repository Layout
 
 ```text
-charts/substrate/              Single flat Helm chart (templates, files, tests, README)
-examples/                      Production GCS/S3 values, kind dev values, Argo CD, Flux, vendor parent chart
+charts/substrate/              Single flat production Helm chart (templates, files, tests, README)
+examples/substrate-dev/        Example-only wrapper chart adding throwaway PostgreSQL and RustFS
+examples/                      Production GCS/S3 values, kind dev override, Argo CD, Flux, vendor parent chart
 tests/render_test.py           Python render, validation, and bootstrap crypto schema tests
 hack/test.sh                   Fast offline verification (helm lint, helm-unittest, render tests)
 hack/kind-config.yaml          Kubernetes v1.37 kind config with required feature gates

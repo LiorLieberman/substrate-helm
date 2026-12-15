@@ -20,7 +20,7 @@
 # keep only what differs from charts/substrate/values.yaml (shared defaults).
 
 # ---------------------------------------------------------------------------
-# REQUIRED for non-dev installs (when dev.enabled is false)
+# REQUIRED
 # ---------------------------------------------------------------------------
 
 ateApi:
@@ -137,11 +137,5 @@ objectStorePlugin:
 #   # "createIfMissing" (default) preserves manual edits; "apply" keeps defaults synced.
 #   sandboxConfigMode: apply
 
-# ---------------------------------------------------------------------------
-# OPTIONAL: Local / CI throwaway dependencies (UNSUPPORTED for production)
-# ---------------------------------------------------------------------------
-# Deploys single-replica PostgreSQL and RustFS with static dev credentials and
-# removes the snapshotLocation / transferServiceAccount requirement above.
-#
-# dev:
-#   enabled: true
+# For local clusters and CI with throwaway PostgreSQL and RustFS, use the
+# wrapper chart in examples/substrate-dev/ instead of this chart directly.

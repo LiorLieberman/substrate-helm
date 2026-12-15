@@ -17,6 +17,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHART="${ROOT}/charts/substrate"
+DEV_CHART_SRC="${ROOT}/examples/substrate-dev"
 KIND_CONFIG="${ROOT}/hack/kind-config.yaml"
 
 KIND_BIN="${KIND_BIN:-kind}"
@@ -258,10 +259,18 @@ for node in $("${KIND_BIN}" get nodes --name "${CLUSTER_NAME}"); do
   docker exec "${node}" sysctl -e -w net.ipv6.conf.all.proxy_ndp=1 >/dev/null
 done
 
-echo "==> [1/3] Fresh zero-CLI helm install (Envoy + dev mode)"
-helm install "${RELEASE_NAME}" "${CHART}" \
+# Mirror charts/substrate and examples/substrate-dev into scratch so dependency build does not dirty git.
+mkdir -p "${SCRATCH_DIR}/repo/charts" "${SCRATCH_DIR}/repo/examples"
+cp -a "${CHART}" "${SCRATCH_DIR}/repo/charts/substrate"
+cp -a "${DEV_CHART_SRC}" "${SCRATCH_DIR}/repo/examples/substrate-dev"
+rm -rf "${SCRATCH_DIR}/repo/examples/substrate-dev/charts" "${SCRATCH_DIR}/repo/examples/substrate-dev/Chart.lock"
+DEV_CHART="${SCRATCH_DIR}/repo/examples/substrate-dev"
+echo "==> Building examples/substrate-dev dependencies in scratch"
+helm dependency build "${DEV_CHART}" >/dev/null
+
+echo "==> [1/3] Fresh zero-CLI helm install via examples/substrate-dev (Envoy)"
+helm install "${RELEASE_NAME}" "${DEV_CHART}" \
   -n "${NAMESPACE}" --create-namespace \
-  --set dev.enabled=true \
   --wait --wait-for-jobs --timeout 5m
 
 echo "==> Verifying Jobs completed and all workloads are Ready"
@@ -363,10 +372,9 @@ echo "==> [2/3] Verifying idempotent upgrade (zero key rotation) and AgentGatewa
 CHECKSUMS_BEFORE="$(secret_checksums)"
 SC_UID_BEFORE="$(kubectl get sandboxconfig gvisor-default -o jsonpath='{.metadata.uid}')"
 
-helm upgrade "${RELEASE_NAME}" "${CHART}" \
+helm upgrade "${RELEASE_NAME}" "${DEV_CHART}" \
   -n "${NAMESPACE}" \
-  --set dev.enabled=true \
-  --set ateApi.logLevel=debug \
+  --set core.ateApi.logLevel=debug \
   --wait --wait-for-jobs --timeout 5m
 
 CHECKSUMS_AFTER_DEBUG="$(secret_checksums)"
@@ -383,10 +391,9 @@ if [[ "${SC_UID_BEFORE}" != "${SC_UID_AFTER_DEBUG}" ]]; then
 fi
 echo "Verified zero key rotation and preserved SandboxConfig UID after upgrade"
 
-helm upgrade "${RELEASE_NAME}" "${CHART}" \
+helm upgrade "${RELEASE_NAME}" "${DEV_CHART}" \
   -n "${NAMESPACE}" \
-  --set dev.enabled=true \
-  --set atenetDataPlane=agentgateway \
+  --set core.atenetDataPlane=agentgateway \
   --wait --wait-for-jobs --timeout 5m
 
 assert_all_workloads_ready agentgateway

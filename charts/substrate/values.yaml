@@ -338,37 +338,3 @@ bootstrap:
     limits:
       cpu: 500m
       memory: 256Mi
-
-# Throwaway single-replica PostgreSQL and RustFS for local clusters and CI; unsupported for production.
-dev:
-  enabled: false
-  postgres:
-    enabled: true
-    image: docker.io/library/postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
-    database: atepg
-    storage: 1Gi
-    storageClassName: ""
-    resources:
-      requests:
-        cpu: 250m
-        memory: 256Mi
-      limits:
-        cpu: "2"
-        memory: 1Gi
-    nodeSelector: {}
-  rustfs:
-    enabled: true
-    image: docker.io/rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
-    bucket: ate-snapshots
-    accessKey: rustfsadmin
-    secretKey: rustfsadmin
-    storage: 1Gi
-    storageClassName: ""
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        cpu: "1"
-        memory: 512Mi
-    nodeSelector: {}

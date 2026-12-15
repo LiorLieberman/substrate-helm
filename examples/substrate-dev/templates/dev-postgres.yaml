@@ -13,39 +13,43 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */}}
-{{- if eq (include "substrate.devPostgresEnabled" .) "true" }}
-{{- $db := .Values.dev.postgres.database | default "" -}}
-{{- $schema := .Values.postgres.schema | default "" -}}
-{{- $ownerRole := .Values.postgres.ownerRole | default "" -}}
-{{- $readWriteRole := .Values.postgres.readWriteRole | default "" -}}
+{{- if .Values.devPostgres.enabled }}
+{{- $core := .Values.core | default dict -}}
+{{- $coreValues := mergeOverwrite (deepCopy $core) (dict "global" (.Values.global | default dict)) -}}
+{{- $coreCtx := dict "Release" .Release "Values" $coreValues -}}
+{{- $pg := $core.postgres | default dict -}}
+{{- $db := .Values.devPostgres.database | default "" -}}
+{{- $schema := $pg.schema | default "" -}}
+{{- $ownerRole := $pg.ownerRole | default "" -}}
+{{- $readWriteRole := $pg.readWriteRole | default "" -}}
 {{- $pgIdentPattern := "^[a-zA-Z_][a-zA-Z0-9_]*$" -}}
 {{- if not (regexMatch $pgIdentPattern $db) -}}
-{{- fail (printf "dev.postgres.database must be a valid PostgreSQL identifier, got %q" $db) -}}
+{{- fail (printf "devPostgres.database must be a valid PostgreSQL identifier, got %q" $db) -}}
 {{- end -}}
 {{- if not (regexMatch $pgIdentPattern $schema) -}}
-{{- fail (printf "postgres.schema must be a valid PostgreSQL identifier, got %q" $schema) -}}
+{{- fail (printf "core.postgres.schema must be a valid PostgreSQL identifier, got %q" $schema) -}}
 {{- end -}}
 {{- if not (regexMatch $pgIdentPattern $ownerRole) -}}
-{{- fail (printf "postgres.ownerRole must be a valid PostgreSQL identifier, got %q" $ownerRole) -}}
+{{- fail (printf "core.postgres.ownerRole must be a valid PostgreSQL identifier, got %q" $ownerRole) -}}
 {{- end -}}
 {{- if not (regexMatch $pgIdentPattern $readWriteRole) -}}
-{{- fail (printf "postgres.readWriteRole must be a valid PostgreSQL identifier, got %q" $readWriteRole) -}}
+{{- fail (printf "core.postgres.readWriteRole must be a valid PostgreSQL identifier, got %q" $readWriteRole) -}}
 {{- end -}}
-{{- $rwRef := .Values.postgres.readWriteConnectionStringSecretRef -}}
-{{- $ownerRef := .Values.postgres.ownerConnectionStringSecretRef -}}
+{{- $rwRef := $pg.readWriteConnectionStringSecretRef | default dict -}}
+{{- $ownerRef := $pg.ownerConnectionStringSecretRef | default dict -}}
 {{- if or (not $rwRef.name) (not $rwRef.key) -}}
-{{- fail "postgres.readWriteConnectionStringSecretRef.name and .key are required" -}}
+{{- fail "core.postgres.readWriteConnectionStringSecretRef.name and .key are required" -}}
 {{- end -}}
 {{- if or (not $ownerRef.name) (not $ownerRef.key) -}}
-{{- fail "postgres.ownerConnectionStringSecretRef.name and .key are required" -}}
+{{- fail "core.postgres.ownerConnectionStringSecretRef.name and .key are required" -}}
 {{- end -}}
 {{- if and (eq $rwRef.name $ownerRef.name) (eq $rwRef.key $ownerRef.key) -}}
-{{- fail (printf "postgres.readWriteConnectionStringSecretRef and postgres.ownerConnectionStringSecretRef cannot share both name (%q) and key (%q)" $rwRef.name $rwRef.key) -}}
+{{- fail (printf "core.postgres.readWriteConnectionStringSecretRef and core.postgres.ownerConnectionStringSecretRef cannot share both name (%q) and key (%q)" $rwRef.name $rwRef.key) -}}
 {{- end -}}
-{{- $svcName := include "substrate.fullname" (list "postgres" .) -}}
-{{- $cmName := include "substrate.fullname" (list "postgres-config" .) -}}
+{{- $svcName := include "substrate.fullname" (list "postgres" $coreCtx) -}}
+{{- $cmName := include "substrate.fullname" (list "postgres-config" $coreCtx) -}}
 {{- $pgHost := printf "%s.%s.svc:5432" $svcName .Release.Namespace -}}
-{{- $pgImage := include "substrate.thirdPartyImage" (list .Values.dev.postgres.image .) -}}
+{{- $pgImage := include "substrate.thirdPartyImage" (list .Values.devPostgres.image $coreCtx) -}}
 {{- $rwDSN := printf "postgresql://substrate_readwrite_user@%s/%s?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem" $pgHost $db -}}
 {{- $ownerDSN := printf "postgresql://substrate_owner_user@%s/%s?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem" $pgHost $db -}}
 {{- if eq $rwRef.name $ownerRef.name }}
@@ -169,15 +173,15 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "postgres" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list dict .) }}
+        {{- include "substrate.podLabels" (list "postgres" dict $coreCtx) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list dict $coreCtx) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
       automountServiceAccountToken: false
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
-      {{- with .Values.dev.postgres.nodeSelector }}
+      {{- with include "substrate.imagePullSecrets" $coreCtx }}{{- . | nindent 6 }}{{- end }}
+      {{- with .Values.devPostgres.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -190,7 +194,7 @@ spec:
       - name: tls-reloader
         restartPolicy: Always
         image: {{ $pgImage }}
-        imagePullPolicy: {{ include "substrate.imagePullPolicy" . }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $coreCtx }}
         securityContext:
           runAsUser: 70
         env:
@@ -217,7 +221,7 @@ spec:
       containers:
       - name: postgres
         image: {{ $pgImage }}
-        imagePullPolicy: {{ include "substrate.imagePullPolicy" . }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $coreCtx }}
         lifecycle:
           postStart:
             exec:
@@ -282,7 +286,7 @@ spec:
         - name: data
           mountPath: /var/lib/postgresql/data
         resources:
-          {{- toYaml .Values.dev.postgres.resources | nindent 10 }}
+          {{- toYaml .Values.devPostgres.resources | nindent 10 }}
       volumes:
       - name: config
         configMap:
@@ -320,10 +324,33 @@ spec:
     spec:
       accessModes:
       - ReadWriteOnce
-      {{- with .Values.dev.postgres.storageClassName }}
+      {{- with .Values.devPostgres.storageClassName }}
       storageClassName: {{ . | quote }}
       {{- end }}
       resources:
         requests:
-          storage: {{ .Values.dev.postgres.storage }}
+          storage: {{ .Values.devPostgres.storage }}
+{{- if and (($core.networkPolicies | default dict).enabled) (not (($core.ateApi | default dict).enabled)) }}
+---
+# Allow only ate-api-server to reach PostgreSQL when core.ateApi.enabled is false.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $svcName }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: postgres
+{{- end }}
 {{- end }}

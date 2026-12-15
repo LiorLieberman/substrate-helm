@@ -67,7 +67,7 @@ spec:
     - protocol: TCP
       port: exchange
 {{- end }}
-{{- if or .Values.ateApi.enabled (eq (include "substrate.devPostgresEnabled" .) "true") }}
+{{- if .Values.ateApi.enabled }}
 ---
 # Allow only ate-api-server to reach PostgreSQL over the network.
 apiVersion: networking.k8s.io/v1

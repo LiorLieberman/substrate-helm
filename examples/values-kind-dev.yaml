@@ -1,13 +1,8 @@
-# Local kind and development overrides (layered on charts/substrate/values.yaml).
-# WARNING: dev.enabled=true deploys single-replica throwaway PostgreSQL and
-# RustFS with static dev credentials. Unsupported for production.
+# Single-node kind override layered on top of examples/substrate-dev/values.yaml.
+# Trims control-plane replicas so the full stack fits comfortably on one local node.
 
-dev:
-  enabled: true
-
-# Trim control-plane replicas so the full stack fits comfortably on a single kind node.
-ateApi:
-  replicas: 1
-
-ateIdpServer:
-  replicas: 1
+core:
+  ateApi:
+    replicas: 1
+  ateIdpServer:
+    replicas: 1

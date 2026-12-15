@@ -15,6 +15,7 @@
 
 """Offline black-box render, contract, and script verification for charts/substrate."""
 
+import atexit
 import base64
 import hashlib
 import hmac
@@ -48,6 +49,8 @@ import yaml
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHART_DIR = REPO_ROOT / "charts" / "substrate"
 EXAMPLES_DIR = REPO_ROOT / "examples"
+DEV_CHART_DIR = EXAMPLES_DIR / "substrate-dev"
+_BUILT_DEV_CHART_CACHE: dict[str, pathlib.Path] = {}
 
 PROD_GCS_VALUES = {
     "ateApi": {"snapshotLocation": "gs://ate-snapshots/"},
@@ -79,20 +82,59 @@ def _make_temp_dir(prefix: str) -> tempfile.TemporaryDirectory:
     return tempfile.TemporaryDirectory(prefix=prefix, dir=str(get_scratch_root()))
 
 
+def _deep_merge(base: dict, override: dict) -> dict:
+    merged = {k: (dict(v) if isinstance(v, dict) else v) for k, v in base.items()}
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
+def get_built_dev_chart() -> pathlib.Path:
+    """Build examples/substrate-dev dependencies once in scratch so the repo stays clean."""
+    cached = _BUILT_DEV_CHART_CACHE.get("path")
+    if cached is not None and cached.is_dir():
+        return cached
+    tmpdir = _make_temp_dir("substrate-dev-built-")
+    atexit.register(tmpdir.cleanup)
+    tmp_root = pathlib.Path(tmpdir.name)
+    shutil.copytree(CHART_DIR, tmp_root / "charts" / "substrate")
+    dev_dst = tmp_root / "examples" / "substrate-dev"
+    shutil.copytree(
+        DEV_CHART_DIR,
+        dev_dst,
+        ignore=shutil.ignore_patterns("charts", "Chart.lock"),
+    )
+    proc = subprocess.run(
+        ["helm", "dependency", "build", str(dev_dst)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"helm dependency build failed for substrate-dev:\n{proc.stderr}")
+    _BUILT_DEV_CHART_CACHE["path"] = dev_dst
+    return dev_dst
+
+
 def helm_template(
     values=None,
     release: str = "substrate",
     namespace: str = "ate-system",
     value_files=None,
     expect_fail: bool = False,
+    chart_dir=None,
 ):
-    """Render charts/substrate with helm template and parse all YAML documents."""
+    """Render a Helm chart with helm template and parse all YAML documents."""
+    target_chart = pathlib.Path(chart_dir) if chart_dir is not None else CHART_DIR
     with _make_temp_dir("render-") as tmpdir:
         cmd = [
             "helm",
             "template",
             release,
-            str(CHART_DIR),
+            str(target_chart),
             "--namespace",
             namespace,
         ]
@@ -178,30 +220,33 @@ def _strip_helm_comments(text: str) -> str:
 
 class TestGlobalChartInvariants(unittest.TestCase):
     def test_zero_lookup_calls_in_templates(self):
-        templates_dir = CHART_DIR / "templates"
-        for path in sorted(templates_dir.rglob("*")):
-            if not path.is_file():
-                continue
-            stripped = _strip_helm_comments(path.read_text(encoding="utf-8"))
-            actions = re.findall(r"\{\{.*?\}\}", stripped, flags=re.DOTALL)
-            for action in actions:
-                self.assertNotRegex(
-                    action,
-                    r"\blookup\b",
-                    f"Template {path.name} must not use Helm lookup(): {action}",
-                )
+        for templates_dir in (CHART_DIR / "templates", DEV_CHART_DIR / "templates"):
+            for path in sorted(templates_dir.rglob("*")):
+                if not path.is_file():
+                    continue
+                stripped = _strip_helm_comments(path.read_text(encoding="utf-8"))
+                actions = re.findall(r"\{\{.*?\}\}", stripped, flags=re.DOTALL)
+                for action in actions:
+                    self.assertNotRegex(
+                        action,
+                        r"\blookup\b",
+                        f"Template {path.name} must not use Helm lookup(): {action}",
+                    )
 
     def test_zero_sandboxconfig_cr_and_zero_hooks_across_profiles(self):
+        dev_chart = get_built_dev_chart()
         profiles = [
-            ("dev-envoy", {"dev": {"enabled": True}}),
-            ("dev-agw", {"dev": {"enabled": True}, "atenetDataPlane": "agentgateway"}),
-            ("prod-gcs-envoy", PROD_GCS_VALUES),
+            ("dev-envoy", dev_chart, None),
+            ("dev-agw", dev_chart, {"core": {"atenetDataPlane": "agentgateway"}}),
+            ("prod-gcs-envoy", CHART_DIR, PROD_GCS_VALUES),
             (
                 "prod-gcs-agw",
+                CHART_DIR,
                 {**PROD_GCS_VALUES, "atenetDataPlane": "agentgateway"},
             ),
             (
                 "prod-s3-microvm",
+                CHART_DIR,
                 {
                     "ateApi": {"snapshotLocation": "gs://ate-snapshots/"},
                     "objectStorePlugin": {
@@ -216,9 +261,11 @@ class TestGlobalChartInvariants(unittest.TestCase):
                 },
             ),
         ]
-        for label, values in profiles:
+        for label, target_chart, values in profiles:
             with self.subTest(profile=label):
-                docs, _, _ = helm_template(values=values, release="custom", namespace="ns1")
+                docs, _, _ = helm_template(
+                    values=values, release="custom", namespace="ns1", chart_dir=target_chart
+                )
                 for doc in docs:
                     self.assertNotEqual(
                         doc.get("kind"),
@@ -240,7 +287,7 @@ class TestGlobalChartInvariants(unittest.TestCase):
                         )
 
     def test_crds_resource_policy_and_toggle(self):
-        docs, _, _ = helm_template(values={"dev": {"enabled": True}})
+        docs, _, _ = helm_template(values=PROD_GCS_VALUES)
         crds = find_docs(docs, kind="CustomResourceDefinition")
         crd_names = {c["metadata"]["name"] for c in crds}
         self.assertEqual(crd_names, {"sandboxconfigs.ate.dev", "workerpools.ate.dev"})
@@ -251,7 +298,7 @@ class TestGlobalChartInvariants(unittest.TestCase):
             )
 
         docs_no_crds, _, _ = helm_template(
-            values={"dev": {"enabled": True}, "crds": {"install": False}}
+            values=_deep_merge(PROD_GCS_VALUES, {"crds": {"install": False}})
         )
         self.assertEqual(find_docs(docs_no_crds, kind="CustomResourceDefinition"), [])
 
@@ -259,7 +306,7 @@ class TestGlobalChartInvariants(unittest.TestCase):
 class TestCompanionNamespaceAndOrdering(unittest.TestCase):
     def test_companion_namespace_renders_before_dependent_resources(self):
         docs, _, _ = helm_template(
-            values={"dev": {"enabled": True}}, release="custom", namespace="ate-ns"
+            values=PROD_GCS_VALUES, release="custom", namespace="ate-ns"
         )
         podcert_ns = "podcertificate-controller-system"
         ns_index = None
@@ -295,27 +342,27 @@ class TestCompanionNamespaceAndOrdering(unittest.TestCase):
 
     def test_companion_namespace_omission_conditions(self):
         same_ns_docs, _, _ = helm_template(
-            values={
-                "dev": {"enabled": True},
-                "podcertificateController": {"namespace": "ate-system"},
-            },
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"podcertificateController": {"namespace": "ate-system"}},
+            ),
             namespace="ate-system",
         )
         self.assertEqual(find_docs(same_ns_docs, kind="Namespace"), [])
 
         no_create_docs, _, _ = helm_template(
-            values={
-                "dev": {"enabled": True},
-                "podcertificateController": {"createNamespace": False},
-            }
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"podcertificateController": {"createNamespace": False}},
+            )
         )
         self.assertEqual(find_docs(no_create_docs, kind="Namespace"), [])
 
         disabled_docs, _, _ = helm_template(
-            values={
-                "dev": {"enabled": True},
-                "podcertificateController": {"enabled": False},
-            }
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"podcertificateController": {"enabled": False}},
+            )
         )
         self.assertEqual(find_docs(disabled_docs, kind="Namespace"), [])
         self.assertEqual(
@@ -535,20 +582,22 @@ class TestPositiveRenderingAndToggles(unittest.TestCase):
         for data_plane in ("envoy", "agentgateway"):
             with self.subTest(data_plane=data_plane):
                 docs, _, _ = helm_template(
+                    chart_dir=get_built_dev_chart(),
                     values={
                         "global": {
                             "imageRegistry": mirror,
                             "imagePullSecrets": [{"name": "global-pull"}],
                         },
-                        "imagePullSecrets": [{"name": "chart-pull"}, {"name": "global-pull"}],
-                        "atenetDataPlane": data_plane,
-                        "dev": {"enabled": True},
-                        "objectStorePlugin": {
-                            "image": "example.com/custom/objstore:v2",
-                            "control": {"args": ["control"]},
-                            "node": {"args": ["node"]},
+                        "core": {
+                            "imagePullSecrets": [{"name": "chart-pull"}, {"name": "global-pull"}],
+                            "atenetDataPlane": data_plane,
+                            "objectStorePlugin": {
+                                "image": "example.com/custom/objstore:v2",
+                                "control": {"args": ["control"]},
+                                "node": {"args": ["node"]},
+                            },
                         },
-                    }
+                    },
                 )
                 seen_images = []
                 for doc, tpl in all_pod_templates(docs):
@@ -573,10 +622,8 @@ class TestPositiveRenderingAndToggles(unittest.TestCase):
 
     def test_network_policies_disabled_renders_zero_policies(self):
         docs, _, _ = helm_template(
-            values={
-                "dev": {"enabled": True},
-                "networkPolicies": {"enabled": False},
-            }
+            chart_dir=get_built_dev_chart(),
+            values={"core": {"networkPolicies": {"enabled": False}}},
         )
         self.assertEqual(find_docs(docs, kind="NetworkPolicy"), [])
 
@@ -692,13 +739,15 @@ class TestBootstrapJobContracts(unittest.TestCase):
 
     def test_default_sandboxconfigs_json_payloads(self):
         docs, _, _ = helm_template(
-            values={
-                "dev": {"enabled": True},
-                "sandboxConfigs": {
-                    "gvisor": {"enabled": True},
-                    "microvm": {"enabled": True, "assetBucket": "s3://my-assets"},
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {
+                    "sandboxConfigs": {
+                        "gvisor": {"enabled": True},
+                        "microvm": {"enabled": True, "assetBucket": "s3://my-assets"},
+                    },
                 },
-            }
+            )
         )
         cm = find_docs(docs, kind="ConfigMap", name="default-sandboxconfigs")[0]
         gvisor = json.loads(cm["data"]["gvisor-default.json"])
@@ -725,20 +774,20 @@ class TestDevModeContracts(unittest.TestCase):
         self.assertEqual(find_docs(docs_prod, kind="PersistentVolumeClaim"), [])
 
         docs_dev, _, _ = helm_template(
+            chart_dir=get_built_dev_chart(),
             values={
-                "dev": {
-                    "enabled": True,
-                    "postgres": {"database": "devdb"},
-                    "rustfs": {"bucket": "dev-snaps"},
-                },
-                "postgres": {
-                    "readWriteConnectionStringSecretRef": {
-                        "name": "custom-rw",
-                        "key": "rwDsn",
-                    },
-                    "ownerConnectionStringSecretRef": {
-                        "name": "custom-owner",
-                        "key": "ownerDsn",
+                "devPostgres": {"database": "devdb"},
+                "devRustfs": {"bucket": "dev-snaps"},
+                "core": {
+                    "postgres": {
+                        "readWriteConnectionStringSecretRef": {
+                            "name": "custom-rw",
+                            "key": "rwDsn",
+                        },
+                        "ownerConnectionStringSecretRef": {
+                            "name": "custom-owner",
+                            "key": "ownerDsn",
+                        },
                     },
                 },
             },
@@ -803,20 +852,25 @@ class TestDevModeContracts(unittest.TestCase):
 
 class TestExamplesAndVendorParentChart(unittest.TestCase):
     def test_example_value_files_render_cleanly(self):
-        value_paths = [
-            CHART_DIR / "values-example.yaml",
-            EXAMPLES_DIR / "values-kind-dev.yaml",
-            EXAMPLES_DIR / "values-production-gcs.yaml",
-            EXAMPLES_DIR / "values-production-s3.yaml",
-            EXAMPLES_DIR / "argocd-applicationset" / "environments" / "staging" / "values-staging.yaml",
-            EXAMPLES_DIR / "argocd-applicationset" / "environments" / "production" / "values-production.yaml",
+        dev_chart = get_built_dev_chart()
+        cases = [
+            (CHART_DIR, CHART_DIR / "values-example.yaml"),
+            (dev_chart, EXAMPLES_DIR / "values-kind-dev.yaml"),
+            (CHART_DIR, EXAMPLES_DIR / "values-production-gcs.yaml"),
+            (CHART_DIR, EXAMPLES_DIR / "values-production-s3.yaml"),
+            (CHART_DIR, EXAMPLES_DIR / "argocd-applicationset" / "environments" / "staging" / "values-staging.yaml"),
+            (CHART_DIR, EXAMPLES_DIR / "argocd-applicationset" / "environments" / "production" / "values-production.yaml"),
         ]
-        for path in value_paths:
+        for target_chart, path in cases:
             with self.subTest(example=str(path.relative_to(REPO_ROOT))):
                 self.assertTrue(path.is_file(), f"Missing example file: {path}")
-                docs, _, _ = helm_template(value_files=[path])
+                docs, _, _ = helm_template(value_files=[path], chart_dir=target_chart)
                 self.assertGreater(len(docs), 0)
                 self.assertEqual(find_docs(docs, kind="SandboxConfig"), [])
+
+        dev_meta = yaml.safe_load((DEV_CHART_DIR / "Chart.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(dev_meta["dependencies"][0]["name"], "substrate")
+        self.assertEqual(dev_meta["dependencies"][0]["alias"], "core")
 
     def test_gitops_example_manifests_parse(self):
         argo_docs = [
@@ -1241,7 +1295,7 @@ class TestBootstrapScriptCryptoAndBehavior(unittest.TestCase):
 
     def test_full_bootstrap_crypto_schemas_and_idempotency(self):
         fake = _FakeKubeAPI(oidc_issuer="https://kubernetes.default.svc")
-        _run_bootstrap(fake, values={"dev": {"enabled": True}})
+        _run_bootstrap(fake, values=PROD_GCS_VALUES)
 
         pcc_ns = "podcertificate-controller-system"
         for name in ("service-dns-ca-pool", "pod-identity-ca-pool", "postgres-ca-pool"):
@@ -1298,7 +1352,7 @@ class TestBootstrapScriptCryptoAndBehavior(unittest.TestCase):
 
         before_secrets = snapshot_secrets(fake.secrets)
         fake.requests.clear()
-        _run_bootstrap(fake, values={"dev": {"enabled": True}})
+        _run_bootstrap(fake, values=PROD_GCS_VALUES)
         writes = [r for r in fake.requests if r[0] in ("POST", "PUT", "PATCH")]
         self.assertEqual(writes, [], f"Idempotent rerun performed writes: {writes}")
         self.assertEqual(snapshot_secrets(fake.secrets), before_secrets)
@@ -1307,7 +1361,7 @@ class TestBootstrapScriptCryptoAndBehavior(unittest.TestCase):
         fake = _FakeKubeAPI(oidc_issuer="https://container.googleapis.com/v1/projects/p/locations/us/clusters/c")
         # Run once to generate a valid CA, then build a 2-CA pre-existing actor-id-ca-pool.
         seed_api = _FakeKubeAPI(oidc_issuer="https://kubernetes.default.svc")
-        _run_bootstrap(seed_api, values={"dev": {"enabled": True}})
+        _run_bootstrap(seed_api, values=PROD_GCS_VALUES)
         ca1 = json.loads(
             decode_secret_key(seed_api.secrets[("ate-system", "actor-id-ca-pool")], "pool")
         )["CAs"][0]
@@ -1326,10 +1380,10 @@ class TestBootstrapScriptCryptoAndBehavior(unittest.TestCase):
 
         _run_bootstrap(
             fake,
-            values={
-                "dev": {"enabled": True},
-                "bootstrap": {"actorJWTAlgorithm": "RS256", "sandboxConfigMode": "apply"},
-            },
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"bootstrap": {"actorJWTAlgorithm": "RS256", "sandboxConfigMode": "apply"}},
+            ),
         )
 
         # Verify RS256 JWT pool.
@@ -1368,10 +1422,10 @@ class TestBootstrapScriptCryptoAndBehavior(unittest.TestCase):
         fake_jwt = _FakeKubeAPI(oidc_issuer="kubernetes/serviceaccount")
         _run_bootstrap(
             fake_jwt,
-            values={
-                "dev": {"enabled": True},
-                "bootstrap": {"createKeyPools": False, "applySandboxConfigs": False},
-            },
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"bootstrap": {"createKeyPools": False, "applySandboxConfigs": False}},
+            ),
             sa_jwt_issuer="https://oidc.eks.us-west-2.amazonaws.com/id/1234",
         )
         provider = yaml.safe_load(
@@ -1388,10 +1442,10 @@ class TestBootstrapScriptCryptoAndBehavior(unittest.TestCase):
         fake_default = _FakeKubeAPI(oidc_issuer="https://bad.example?query=1")
         _run_bootstrap(
             fake_default,
-            values={
-                "dev": {"enabled": True},
-                "bootstrap": {"createKeyPools": False, "applySandboxConfigs": False},
-            },
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"bootstrap": {"createKeyPools": False, "applySandboxConfigs": False}},
+            ),
             sa_jwt_issuer="http://insecure.local",
         )
         provider2 = yaml.safe_load(
@@ -1407,7 +1461,7 @@ class TestBootstrapScriptCryptoAndBehavior(unittest.TestCase):
             oidc_issuer="https://kubernetes.default.svc",
             conflict_on_post=True,
         )
-        _run_bootstrap(fake, values={"dev": {"enabled": True}})
+        _run_bootstrap(fake, values=PROD_GCS_VALUES)
         self.assertIn(("ate-system", "actor-id-ca-certs"), fake.secrets)
 
 
@@ -1460,7 +1514,7 @@ def _compute_sigv4(
 
 class TestRustfsInitSigV4(unittest.TestCase):
     def _run_against_mock_s3(self, status_code: int):
-        docs, _, _ = helm_template(values={"dev": {"enabled": True}})
+        docs, _, _ = helm_template(chart_dir=get_built_dev_chart())
         job = [
             j
             for j in find_docs(docs, kind="Job")
@@ -1509,7 +1563,7 @@ class TestRustfsInitSigV4(unittest.TestCase):
             env_updates["AWS_SECRET_ACCESS_KEY"] = "rustfsadmin"
             env_updates.setdefault("AWS_REGION", "us-east-1")
 
-            script_path = CHART_DIR / "files" / "rustfs-init.py"
+            script_path = DEV_CHART_DIR / "files" / "rustfs-init.py"
             with mock.patch.dict(os.environ, env_updates, clear=False):
                 try:
                     runpy.run_path(str(script_path), run_name="__main__")
@@ -1578,14 +1632,15 @@ class TestRepairRegressions(unittest.TestCase):
         return matches[0]
 
     def test_f1_immutable_job_hashes_and_rfc1123_names(self):
-        base_values = {"dev": {"enabled": True}}
-        base_docs, _, _ = helm_template(values=base_values)
+        dev_chart = get_built_dev_chart()
+        base_docs, _, _ = helm_template(chart_dir=dev_chart)
         base_bootstrap = self._job_by_app(base_docs, "substrate-bootstrap")["metadata"]["name"]
         base_rustfs = self._job_by_app(base_docs, "rustfs-bucket-init")["metadata"]["name"]
 
         # Mutable ttlSecondsAfterFinished must NOT rotate the bootstrap Job name.
         ttl_docs, _, _ = helm_template(
-            values={"dev": {"enabled": True}, "bootstrap": {"ttlSecondsAfterFinished": 300}}
+            chart_dir=dev_chart,
+            values={"core": {"bootstrap": {"ttlSecondsAfterFinished": 300}}},
         )
         self.assertEqual(
             self._job_by_app(ttl_docs, "substrate-bootstrap")["metadata"]["name"],
@@ -1594,19 +1649,19 @@ class TestRepairRegressions(unittest.TestCase):
 
         # Immutable Job fields must rotate the bootstrap Job name.
         bootstrap_mutations = [
-            ("podLabels", {"podLabels": {"env": "ci"}}),
-            ("podAnnotations", {"podAnnotations": {"owner": "platform"}}),
+            ("podLabels", {"core": {"podLabels": {"env": "ci"}}}),
+            ("podAnnotations", {"core": {"podAnnotations": {"owner": "platform"}}}),
             ("global.imageRegistry", {"global": {"imageRegistry": "mirror.example"}}),
             ("global.imagePullPolicy", {"global": {"imagePullPolicy": "Always"}}),
-            ("imagePullSecrets", {"imagePullSecrets": [{"name": "regcred"}]}),
-            ("bootstrap.image", {"bootstrap": {"image": "docker.io/library/python:3.12-alpine"}}),
-            ("bootstrap.resources", {"bootstrap": {"resources": {"requests": {"cpu": "100m"}}}}),
-            ("bootstrap.nodeSelector", {"bootstrap": {"nodeSelector": {"pool": "ops"}}}),
-            ("bootstrap.backoffLimit", {"bootstrap": {"backoffLimit": 3}}),
+            ("imagePullSecrets", {"core": {"imagePullSecrets": [{"name": "regcred"}]}}),
+            ("bootstrap.image", {"core": {"bootstrap": {"image": "docker.io/library/python:3.12-alpine"}}}),
+            ("bootstrap.resources", {"core": {"bootstrap": {"resources": {"requests": {"cpu": "100m"}}}}}),
+            ("bootstrap.nodeSelector", {"core": {"bootstrap": {"nodeSelector": {"pool": "ops"}}}}),
+            ("bootstrap.backoffLimit", {"core": {"bootstrap": {"backoffLimit": 3}}}),
         ]
         for label, patch in bootstrap_mutations:
             with self.subTest(job="bootstrap", field=label):
-                docs, _, _ = helm_template(values={"dev": {"enabled": True}, **patch})
+                docs, _, _ = helm_template(chart_dir=dev_chart, values=patch)
                 rotated = self._job_by_app(docs, "substrate-bootstrap")["metadata"]["name"]
                 self.assertNotEqual(rotated, base_bootstrap, f"{label} must rotate bootstrap Job name")
                 self.assertLessEqual(len(rotated), 63)
@@ -1614,19 +1669,18 @@ class TestRepairRegressions(unittest.TestCase):
 
         # Immutable Job fields must rotate the rustfs-bucket-init Job name.
         rustfs_mutations = [
-            ("podLabels", {"podLabels": {"env": "ci"}}),
-            ("podAnnotations", {"podAnnotations": {"owner": "platform"}}),
+            ("podLabels", {"core": {"podLabels": {"env": "ci"}}}),
+            ("podAnnotations", {"core": {"podAnnotations": {"owner": "platform"}}}),
             ("global.imageRegistry", {"global": {"imageRegistry": "mirror.example"}}),
             ("global.imagePullPolicy", {"global": {"imagePullPolicy": "Always"}}),
-            ("imagePullSecrets", {"imagePullSecrets": [{"name": "regcred"}]}),
-            ("bootstrap.image", {"bootstrap": {"image": "docker.io/library/python:3.12-alpine"}}),
-            ("bootstrap.resources", {"bootstrap": {"resources": {"requests": {"cpu": "100m"}}}}),
-            ("dev.rustfs.nodeSelector", {"dev": {"enabled": True, "rustfs": {"nodeSelector": {"pool": "storage"}}}}),
+            ("imagePullSecrets", {"core": {"imagePullSecrets": [{"name": "regcred"}]}}),
+            ("bootstrap.image", {"core": {"bootstrap": {"image": "docker.io/library/python:3.12-alpine"}}}),
+            ("bootstrap.resources", {"core": {"bootstrap": {"resources": {"requests": {"cpu": "100m"}}}}}),
+            ("devRustfs.nodeSelector", {"devRustfs": {"nodeSelector": {"pool": "storage"}}}),
         ]
         for label, patch in rustfs_mutations:
             with self.subTest(job="rustfs-bucket-init", field=label):
-                merged = {"dev": {"enabled": True}, **patch}
-                docs, _, _ = helm_template(values=merged)
+                docs, _, _ = helm_template(chart_dir=dev_chart, values=patch)
                 rotated = self._job_by_app(docs, "rustfs-bucket-init")["metadata"]["name"]
                 self.assertNotEqual(rotated, base_rustfs, f"{label} must rotate rustfs-bucket-init Job name")
                 self.assertLessEqual(len(rotated), 63)
@@ -1642,7 +1696,7 @@ class TestRepairRegressions(unittest.TestCase):
         ]
         for rel in edge_releases:
             with self.subTest(release=rel):
-                docs, _, _ = helm_template(values={"dev": {"enabled": True}}, release=rel)
+                docs, _, _ = helm_template(chart_dir=dev_chart, release=rel)
                 for app_label in ("substrate-bootstrap", "rustfs-bucket-init"):
                     jname = self._job_by_app(docs, app_label)["metadata"]["name"]
                     self.assertLessEqual(len(jname), 63)
@@ -1650,13 +1704,14 @@ class TestRepairRegressions(unittest.TestCase):
                     self.assertNotIn("--", jname[-11:])
 
     def test_f2_long_release_same_namespace_zero_resource_collisions(self):
+        dev_chart = get_built_dev_chart()
         for length in (52, 53):
             rel = "r" * length
             with self.subTest(release_length=length):
                 docs, _, _ = helm_template(
+                    chart_dir=dev_chart,
                     values={
-                        "dev": {"enabled": True},
-                        "podcertificateController": {"namespace": "ate-system"},
+                        "core": {"podcertificateController": {"namespace": "ate-system"}},
                     },
                     release=rel,
                     namespace="ate-system",
@@ -1722,23 +1777,33 @@ class TestRepairRegressions(unittest.TestCase):
                     member.startswith("substrate/tests/"),
                     f"Packaged chart unexpectedly contains test suite: {member}",
                 )
+                for forbidden in ("dev-postgres", "dev-rustfs", "postgres-setup.sql", "rustfs-init.py"):
+                    self.assertNotIn(
+                        forbidden,
+                        member,
+                        f"Packaged production chart must not contain dev asset: {member}",
+                    )
+            prod_values = yaml.safe_load((CHART_DIR / "values.yaml").read_text(encoding="utf-8"))
+            self.assertNotIn("dev", prod_values)
 
     def test_f4_dev_postgres_identifier_validation_and_pg_hba_quoting(self):
+        dev_chart = get_built_dev_chart()
         bad_cases = [
-            ("dev.postgres.database", {"dev": {"enabled": True, "postgres": {"database": "db$(id)"}}}, "dev.postgres.database must be a valid PostgreSQL identifier"),
-            ("postgres.schema", {"dev": {"enabled": True}, "postgres": {"schema": "sub$(id)"}}, "postgres.schema must be a valid PostgreSQL identifier"),
-            ("postgres.ownerRole", {"dev": {"enabled": True}, "postgres": {"ownerRole": "role;drop"}}, "postgres.ownerRole must be a valid PostgreSQL identifier"),
-            ("postgres.readWriteRole", {"dev": {"enabled": True}, "postgres": {"readWriteRole": "123bad"}}, "postgres.readWriteRole must be a valid PostgreSQL identifier"),
+            ("devPostgres.database", {"devPostgres": {"database": "db$(id)"}}, "devPostgres.database must be a valid PostgreSQL identifier"),
+            ("core.postgres.schema", {"core": {"postgres": {"schema": "sub$(id)"}}}, "core.postgres.schema must be a valid PostgreSQL identifier"),
+            ("core.postgres.ownerRole", {"core": {"postgres": {"ownerRole": "role;drop"}}}, "core.postgres.ownerRole must be a valid PostgreSQL identifier"),
+            ("core.postgres.readWriteRole", {"core": {"postgres": {"readWriteRole": "123bad"}}}, "core.postgres.readWriteRole must be a valid PostgreSQL identifier"),
         ]
         for label, vals, expected in bad_cases:
             with self.subTest(case=label):
-                _, _, stderr = helm_template(values=vals, expect_fail=True)
+                _, _, stderr = helm_template(chart_dir=dev_chart, values=vals, expect_fail=True)
                 self.assertIn(expected, stderr)
 
         for db_name in ("atepg", "all"):
             with self.subTest(database=db_name):
                 docs, _, _ = helm_template(
-                    values={"dev": {"enabled": True, "postgres": {"database": db_name}}}
+                    chart_dir=dev_chart,
+                    values={"devPostgres": {"database": db_name}},
                 )
                 cm = find_docs(docs, kind="ConfigMap", name="postgres-config")[0]
                 self.assertIn(
@@ -1747,12 +1812,15 @@ class TestRepairRegressions(unittest.TestCase):
                 )
 
     def test_f5_duplicate_postgres_secret_key_rejected_and_shared_secret_supported(self):
+        dev_chart = get_built_dev_chart()
         _, _, stderr = helm_template(
+            chart_dir=dev_chart,
             values={
-                "dev": {"enabled": True},
-                "postgres": {
-                    "readWriteConnectionStringSecretRef": {"name": "pg-dsn", "key": "dsn"},
-                    "ownerConnectionStringSecretRef": {"name": "pg-dsn", "key": "dsn"},
+                "core": {
+                    "postgres": {
+                        "readWriteConnectionStringSecretRef": {"name": "pg-dsn", "key": "dsn"},
+                        "ownerConnectionStringSecretRef": {"name": "pg-dsn", "key": "dsn"},
+                    },
                 },
             },
             expect_fail=True,
@@ -1760,13 +1828,15 @@ class TestRepairRegressions(unittest.TestCase):
         self.assertIn("cannot share both name", stderr)
 
         docs, _, _ = helm_template(
+            chart_dir=dev_chart,
             values={
-                "dev": {"enabled": True},
-                "postgres": {
-                    "readWriteConnectionStringSecretRef": {"name": "pg-dsn", "key": "rw"},
-                    "ownerConnectionStringSecretRef": {"name": "pg-dsn", "key": "owner"},
+                "core": {
+                    "postgres": {
+                        "readWriteConnectionStringSecretRef": {"name": "pg-dsn", "key": "rw"},
+                        "ownerConnectionStringSecretRef": {"name": "pg-dsn", "key": "owner"},
+                    },
                 },
-            }
+            },
         )
         merged = find_docs(docs, kind="Secret", name="pg-dsn")
         self.assertEqual(len(merged), 1)
@@ -1831,16 +1901,18 @@ class TestRepairRegressions(unittest.TestCase):
         ):
             with self.subTest(mirror=raw_mirror):
                 docs, _, _ = helm_template(
+                    chart_dir=get_built_dev_chart(),
                     values={
                         "global": {"imageRegistry": raw_mirror},
-                        "dev": {"enabled": True},
-                        "atenetDataPlane": "agentgateway",
-                        "objectStorePlugin": {
-                            "image": "example.com/custom/plugin:v1",
-                            "control": {"args": ["control"]},
-                            "node": {"args": ["node"]},
+                        "core": {
+                            "atenetDataPlane": "agentgateway",
+                            "objectStorePlugin": {
+                                "image": "example.com/custom/plugin:v1",
+                                "control": {"args": ["control"]},
+                                "node": {"args": ["node"]},
+                            },
                         },
-                    }
+                    },
                 )
                 checked = 0
                 for _, tpl in all_pod_templates(docs):
@@ -1858,19 +1930,20 @@ class TestRepairRegressions(unittest.TestCase):
         self.assertIn("carries a path", stderr)
 
     def test_f8_missing_template_validations(self):
+        dev_chart = get_built_dev_chart()
         cases = [
-            ("empty dev.rustfs.bucket", {"dev": {"enabled": True, "rustfs": {"bucket": ""}}}, "dev.rustfs.bucket must be a valid S3 bucket name"),
-            ("slash dev.rustfs.bucket", {"dev": {"enabled": True, "rustfs": {"bucket": "bad/bucket"}}}, "dev.rustfs.bucket must be a valid S3 bucket name"),
-            ("space dev.rustfs.bucket", {"dev": {"enabled": True, "rustfs": {"bucket": "bad bucket"}}}, "dev.rustfs.bucket must be a valid S3 bucket name"),
-            ("empty ateApi.envVarsConfigMap", {**PROD_GCS_VALUES, "ateApi": {**PROD_GCS_VALUES["ateApi"], "envVarsConfigMap": ""}}, "ateApi.envVarsConfigMap is required"),
-            ("whitespace ateApi.envVarsConfigMap", {**PROD_GCS_VALUES, "ateApi": {**PROD_GCS_VALUES["ateApi"], "envVarsConfigMap": "   "}}, "ateApi.envVarsConfigMap is required"),
-            ("microvm bucket with space", {**PROD_GCS_VALUES, "sandboxConfigs": {"microvm": {"enabled": True, "assetBucket": "gs://bad bucket"}}}, "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>"),
-            ("microvm bucket with double quote", {**PROD_GCS_VALUES, "sandboxConfigs": {"microvm": {"enabled": True, "assetBucket": 'gs://bad"bucket'}}}, "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>"),
-            ("microvm bucket with single quote", {**PROD_GCS_VALUES, "sandboxConfigs": {"microvm": {"enabled": True, "assetBucket": "s3://bad'bucket"}}}, "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>"),
+            ("empty devRustfs.bucket", dev_chart, {"devRustfs": {"bucket": ""}}, "devRustfs.bucket must be a valid S3 bucket name"),
+            ("slash devRustfs.bucket", dev_chart, {"devRustfs": {"bucket": "bad/bucket"}}, "devRustfs.bucket must be a valid S3 bucket name"),
+            ("space devRustfs.bucket", dev_chart, {"devRustfs": {"bucket": "bad bucket"}}, "devRustfs.bucket must be a valid S3 bucket name"),
+            ("empty ateApi.envVarsConfigMap", CHART_DIR, {**PROD_GCS_VALUES, "ateApi": {**PROD_GCS_VALUES["ateApi"], "envVarsConfigMap": ""}}, "ateApi.envVarsConfigMap is required"),
+            ("whitespace ateApi.envVarsConfigMap", CHART_DIR, {**PROD_GCS_VALUES, "ateApi": {**PROD_GCS_VALUES["ateApi"], "envVarsConfigMap": "   "}}, "ateApi.envVarsConfigMap is required"),
+            ("microvm bucket with space", CHART_DIR, {**PROD_GCS_VALUES, "sandboxConfigs": {"microvm": {"enabled": True, "assetBucket": "gs://bad bucket"}}}, "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>"),
+            ("microvm bucket with double quote", CHART_DIR, {**PROD_GCS_VALUES, "sandboxConfigs": {"microvm": {"enabled": True, "assetBucket": 'gs://bad"bucket'}}}, "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>"),
+            ("microvm bucket with single quote", CHART_DIR, {**PROD_GCS_VALUES, "sandboxConfigs": {"microvm": {"enabled": True, "assetBucket": "s3://bad'bucket"}}}, "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>"),
         ]
-        for label, vals, expected in cases:
+        for label, target_chart, vals, expected in cases:
             with self.subTest(case=label):
-                _, _, stderr = helm_template(values=vals, expect_fail=True)
+                _, _, stderr = helm_template(chart_dir=target_chart, values=vals, expect_fail=True)
                 self.assertIn(expected, stderr)
 
     def test_notes_omits_default_sandboxconfigs_when_all_disabled(self):
