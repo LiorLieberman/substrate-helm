@@ -6,7 +6,7 @@ Instead of splitting Substrate across three Helm releases (`substrate-base`, `su
 
 > **Preview:** Chart `1.1.0-preview.rc.3` (Substrate `v1.1.0-rc.3`) is an install-only preview. Upgrades across minor releases (1.1 to 1.2) are not yet supported.
 
-For prerequisites, production install (GCS and S3), PostgreSQL setup, bootstrap behavior and tradeoffs, PR 4149 migration notes, and the full values reference, see [`charts/substrate/README.md`](charts/substrate/README.md) (the canonical README packaged with the chart).
+For prerequisites, production install (GCS and S3), PostgreSQL setup, bootstrap behavior and tradeoffs, PR 4149 migration notes, and the full values reference, see [`charts/substrate/README.md`](charts/substrate/README.md) (the canonical README packaged with the chart) and [`charts/substrate/CHANGELOG.md`](charts/substrate/CHANGELOG.md) for chart changes.
 
 ## Quickstart (Local / Kind)
 
@@ -35,7 +35,7 @@ Add `-f examples/values-kind-dev.yaml` to trim control-plane replicas to 1 on sm
 ## Repository Layout
 
 ```text
-charts/substrate/              Single flat production Helm chart (templates, files, tests, README)
+charts/substrate/              Single flat production Helm chart (templates, files, tests, README, CHANGELOG)
 examples/substrate-dev/        Unpublished example wrapper chart adding throwaway PostgreSQL and RustFS
 examples/                      Production GCS/S3 values, kind dev override, Argo CD, Flux, vendor parent chart
 tests/render_test.py           Python render, validation, and bootstrap crypto schema tests

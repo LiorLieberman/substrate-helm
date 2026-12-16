@@ -1,6 +1,6 @@
 # substrate
 
-**Preview:** Chart `1.1.0-preview.rc.3` (Substrate `v1.1.0-rc.3`) is an install-only preview of a single flat Helm chart for Agent Substrate. Upgrades across minor releases (1.1 to 1.2) are not yet supported.
+**Preview:** Chart `1.1.0-preview.rc.3` (Substrate `v1.1.0-rc.3`) is an install-only preview of a single flat Helm chart for Agent Substrate. Upgrades across minor releases (1.1 to 1.2) are not yet supported. See `CHANGELOG.md` for release history and breaking value changes.
 
 This chart installs the full Agent Substrate stack in one Helm release: CRDs, `podcertificate-controller` (in its companion namespace), `ate-api-server`, `ate-idp-server`, `ate-controller`, `atelet`, `atenet-router`, `atenet-egress`, `k8s-credential-provider`, NetworkPolicies, and an optional in-cluster bootstrap Job. It contains no subcharts, no Helm hooks, and no `lookup` calls, so it works identically with `helm install`, `helm template | kubectl apply`, Argo CD, and Flux.
 
