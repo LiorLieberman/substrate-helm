@@ -184,7 +184,7 @@ tests:
     documentSelector:
       path: kind
       value: Job
-- it: grants patch and update on sandboxconfigs only when sandboxConfigMode is apply
+- it: grants patch on sandboxconfigs only when sandboxConfigMode is apply
   template: bootstrap.yaml
   set:
     bootstrap.sandboxConfigMode: apply
@@ -197,7 +197,7 @@ tests:
       content:
         apiGroups: [ate.dev]
         resources: [sandboxconfigs]
-        verbs: [get, list, create, patch, update]
+        verbs: [get, list, create, patch]
 - it: disables auth config creation when ateApi.authentication.issuer is set
   template: bootstrap.yaml
   set:

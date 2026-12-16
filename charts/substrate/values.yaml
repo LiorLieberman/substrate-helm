@@ -12,16 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Required before `helm install` (see values-example.yaml for a commented starter):
+#   - ateApi.snapshotLocation (unless PerTemplateSnapshotLocation or ALL is in preview)
+#   - objectStorePlugin.transferServiceAccount (on GCS, unless control.args is set)
+#   - Pre-created PostgreSQL connection Secrets (postgres.*ConnectionStringSecretRef)
+#
 # Shared across this chart and any parent chart that embeds it.
 global:
-  # Mirror registry host that overrides where every image is pulled from while keeping repo paths intact.
+  # Mirror registry host or host/path prefix overriding every image while keeping repo paths intact.
   imageRegistry: ""
+  # Merged with top-level imagePullSecrets; must also exist in podcertificateController.namespace when distinct.
   imagePullSecrets: []
   # Falls back to IfNotPresent when empty.
   imagePullPolicy: ""
 
 image:
-  # Host only; keep the path prefix in repository so global.imageRegistry can redirect cleanly.
+  # Registry host only (or a ko:// path); keep the path prefix in repository so global.imageRegistry can redirect cleanly.
   registry: ghcr.io
   repository: agent-substrate/substrate
   # Empty uses Chart.appVersion; "<none>" omits the tag for ko-based builds.
@@ -30,6 +36,7 @@ image:
 images:
   agentgateway: cr.agentgateway.dev/agentgateway:v0.0.0-alpha.9dcde506@sha256:73f8032edd52b7c9776e032f3e6663a74806eaf4974a9a193d034c85ea05d1e9
 
+# Merged with global.imagePullSecrets; must also exist in podcertificateController.namespace when distinct.
 imagePullSecrets: []
 
 # Applied to every pod; cannot set "app" because workloads select pods by it.
@@ -85,6 +92,8 @@ objectStorePlugin:
         cpu: 50m
         memory: 128Mi
 
+# Pre-create both connection Secrets in the release namespace; Secret/postgres-server-ca
+# (key server-ca.pem) is mounted automatically when present.
 postgres:
   # Project client login certificates only when the connection strings require mTLS.
   clientCertificates:
@@ -103,7 +112,8 @@ podcertificateController:
   enabled: true
   # Runs in its own namespace so CA pool Secrets stay isolated from workload namespaces.
   namespace: podcertificate-controller-system
-  # Created with helm.sh/resource-policy: keep when distinct from the release namespace.
+  # Created with helm.sh/resource-policy: keep when distinct from the release namespace;
+  # set false if the namespace already exists.
   createNamespace: true
   replicas: 1
   workersPerSigner: 1
@@ -129,7 +139,7 @@ podcertificateController:
 ateApi:
   enabled: true
   replicas: 2
-  # Cluster-wide snapshot URI (gs://<bucket>/<prefix>, used by both GCS and S3 backends).
+  # Required unless PerTemplateSnapshotLocation or ALL is in preview (gs://<bucket>/<prefix>, used by both GCS and S3).
   snapshotLocation: ""
   logLevel: info
   authorization:
@@ -143,9 +153,10 @@ ateApi:
   actorJWTIssuer: ""
   # Empty uses this release's egress gateway when enabled, or disables default TCP egress when off.
   defaultEgressGatewayAddress: ""
-  # Leave commented out to authorize this release's gateways automatically; set [] to authorize none.
-  # ingressRouterSPIFFEIDs: []
-  # egressGatewaySPIFFEIDs: []
+  # Keep null to authorize this release's gateways automatically; set [] to authorize none.
+  ingressRouterSPIFFEIDs: null
+  egressGatewaySPIFFEIDs: null
+  # Must be non-empty; name is not prefixed with the release name.
   envVarsConfigMap: ate-api-server-envvars
   serviceAccount:
     annotations: {}
@@ -293,6 +304,7 @@ credentialProvider:
     annotations: {}
     labels: {}
   podLabels: {}
+  # Entries: {atespace: "team-a", allowedNamespaces: ["ns1"]}.
   namespacePolicies: []
   nodeSelector: {}
   resources:

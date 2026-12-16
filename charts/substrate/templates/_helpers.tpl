@@ -15,6 +15,13 @@ limitations under the License.
 */}}
 
 {{/*
+Shared helpers. examples/substrate-dev calls fullname, thirdPartyImage,
+imagePullSecrets, imagePullPolicy, podLabels, podAnnotations, renderAuthConfig,
+hasDefaultSandboxConfigs, and podcertNamespace with a partial context containing
+only Release and Values (no Chart, Files, Capabilities, or Template).
+*/}}
+
+{{/*
 Object name for a Substrate component. Keeps upstream names when the release is
 named "substrate", and prefixes with the release name otherwise.
 */}}
@@ -36,7 +43,8 @@ image.registry so global.imageRegistry can redirect all images cleanly.
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- $imageRegistry := $ctx.Values.image.registry | default "" | trimSuffix "/" -}}
-{{- if and (contains "/" $imageRegistry) (not (contains "://" $imageRegistry)) -}}
+{{- /* Allow ko:// build paths, which include slashes without being a registry host/path prefix. */ -}}
+{{- if and (contains "/" $imageRegistry) (not (hasPrefix "ko://" $imageRegistry)) -}}
 {{- fail (printf "image.registry (%q) carries a path. It is now the registry host only: keep the path in image.repository, e.g. registry: ghcr.io, repository: agent-substrate/substrate." $ctx.Values.image.registry) -}}
 {{- end -}}
 {{- $globalRegistry := (($ctx.Values.global | default dict).imageRegistry) | default "" | trimSuffix "/" -}}
@@ -192,6 +200,7 @@ when no endpoint resolves so the SDK does not retry localhost:4317.
   value: {{ ternary "prometheus" "none" (and $cfg.enabled (eq $signal "metrics")) }}
 {{- end }}
 {{- end }}
+{{- /* Substrate's log exporter defaults to none, so set otlp explicitly when an endpoint is configured. */ -}}
 {{- if include "substrate.otel.signalEndpoint" (list "logs" .) }}
 - name: OTEL_LOGS_EXPORTER
   value: otlp
@@ -286,31 +295,6 @@ starting with the bundled k8s.io provider when credentialProvider.enabled.
 {{- $providers = append $providers (pick . "name" "address" "cacheTtl") -}}
 {{- end -}}
 {{- toJson $providers -}}
-{{- end -}}
-
-{{/*
-AgentGateway credentialProviders block; omitted when empty so injection fails closed.
-*/}}
-{{- define "substrate.credentialProviders" -}}
-{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray -}}
-{{- if $providers -}}
-credentialProviders:
-{{- range $providers }}
-- uriAuthority: {{ .name | quote }}
-  {{- if hasKey . "cacheTtl" }}
-  cacheTtl: {{ .cacheTtl | quote }}
-  {{- end }}
-  target:
-    host: {{ .address | quote }}
-    policies:
-      backendTLS:
-        # Provider serving certificate matches the host without its port.
-        hostname: {{ regexReplaceAll ":[^:]*$" .address "" | quote }}
-        cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        root: /run/servicedns-ca/trust-bundle.pem
-{{- end }}
-{{- end }}
 {{- end -}}
 
 {{- define "substrate.renderAuthConfig" -}}

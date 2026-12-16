@@ -220,8 +220,12 @@ def _strip_helm_comments(text: str) -> str:
 
 class TestGlobalChartInvariants(unittest.TestCase):
     def test_zero_lookup_calls_in_templates(self):
-        for templates_dir in (CHART_DIR / "templates", DEV_CHART_DIR / "templates"):
-            for path in sorted(templates_dir.rglob("*")):
+        paths = [
+            *(CHART_DIR / "templates").rglob("*"),
+            *(CHART_DIR / "files").rglob("*.tpl"),
+            *(DEV_CHART_DIR / "templates").rglob("*"),
+        ]
+        for path in sorted(paths):
                 if not path.is_file():
                     continue
                 stripped = _strip_helm_comments(path.read_text(encoding="utf-8"))
@@ -511,7 +515,7 @@ class TestProductionFailClosed(unittest.TestCase):
                         "authentication": {"issuer": "http://kubernetes.default.svc"},
                     },
                 },
-                "ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment",
+                "ateApi.authentication.issuer must be an HTTPS URL without query or fragment",
             ),
             (
                 "authentication issuer with fragment",
@@ -522,7 +526,7 @@ class TestProductionFailClosed(unittest.TestCase):
                         "authentication": {"issuer": "https://idp.example.com#frag"},
                     },
                 },
-                "ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment",
+                "ateApi.authentication.issuer must be an HTTPS URL without query or fragment",
             ),
             (
                 "authentication duplicate provider name",
@@ -836,17 +840,19 @@ class TestDevModeContracts(unittest.TestCase):
             decode_secret_key(owner_secret, "ownerDsn"),
         )
 
+        rustfs_svc = find_docs(docs_dev, kind="Service", name="rustfs")
+        self.assertEqual(len(rustfs_svc), 1)
         rustfs_deploy = find_docs(docs_dev, kind="Deployment", name="demo-rustfs")[0]
         r_container = rustfs_deploy["spec"]["template"]["spec"]["containers"][0]
         self.assertIn("tcpSocket", r_container.get("readinessProbe") or {})
         r_envs = {e["name"]: e for e in r_container["env"]}
         self.assertEqual(
             r_envs["RUSTFS_ACCESS_KEY"]["valueFrom"]["secretKeyRef"]["name"],
-            "demo-rustfs-credentials",
+            "rustfs-credentials",
         )
         self.assertEqual(
             r_envs["RUSTFS_SECRET_KEY"]["valueFrom"]["secretKeyRef"]["name"],
-            "demo-rustfs-credentials",
+            "rustfs-credentials",
         )
 
 
@@ -905,7 +911,114 @@ class TestExamplesAndVendorParentChart(unittest.TestCase):
         flux_docs = [
             d for d in yaml.safe_load_all((EXAMPLES_DIR / "flux-helmrelease.yaml").read_text()) if d
         ]
-        self.assertIn("HelmRelease", {d.get("kind") for d in flux_docs})
+        helm_releases = [d for d in flux_docs if d.get("kind") == "HelmRelease"]
+        self.assertEqual(len(helm_releases), 1)
+        flux_values = helm_releases[0]["spec"]["values"]
+        rendered_flux, _, _ = helm_template(values=flux_values, chart_dir=CHART_DIR)
+        self.assertGreater(len(rendered_flux), 0)
+        self.assertEqual(find_docs(rendered_flux, kind="SandboxConfig"), [])
+
+    def test_example_keys_exist_in_chart_values(self):
+        # Free-form map keys whose nested entries are arbitrary user-defined labels/annotations/limits.
+        free_form_leaves = {"annotations", "labels", "podLabels", "podAnnotations", "nodeSelector"}
+        chart_schema = yaml.safe_load((CHART_DIR / "values.yaml").read_text(encoding="utf-8"))
+        dev_schema = _deep_merge(
+            {"core": chart_schema},
+            yaml.safe_load((DEV_CHART_DIR / "values.yaml").read_text(encoding="utf-8")),
+        )
+        vendor_raw = yaml.safe_load((EXAMPLES_DIR / "vendor-parent-chart" / "values.yaml").read_text(encoding="utf-8"))
+        vendor_schema = {"substrate": chart_schema, "monitoring": vendor_raw["monitoring"]}
+
+        def assert_keys_known(data, schema, prefix, source):
+            if not isinstance(data, dict) or not isinstance(schema, dict):
+                return
+            for key, val in data.items():
+                path = f"{prefix}.{key}" if prefix else key
+                self.assertIn(key, schema, f"Unknown key {path!r} in {source}")
+                if key in free_form_leaves:
+                    continue
+                if isinstance(val, dict):
+                    self.assertIsInstance(schema[key], dict, f"Expected map at {path!r} in {source}")
+                    assert_keys_known(val, schema[key], path, source)
+
+        def uncomment_yaml(text):
+            yaml_line = re.compile(r"^(\s*)#( ?)(\s*(?:[a-z][a-zA-Z0-9_./-]*:(?:\s|$)|-\s).*)$")
+            out = []
+            for line in text.splitlines():
+                m = yaml_line.match(line)
+                out.append(f"{m.group(1)}{m.group(3)}" if m else line)
+            return yaml.safe_load("\n".join(out)) or {}
+
+        checks = [
+            (CHART_DIR / "values-example.yaml", chart_schema),
+            (EXAMPLES_DIR / "values-kind-dev.yaml", dev_schema),
+            (EXAMPLES_DIR / "values-production-gcs.yaml", chart_schema),
+            (EXAMPLES_DIR / "values-production-s3.yaml", chart_schema),
+            (EXAMPLES_DIR / "argocd-applicationset" / "environments" / "staging" / "values-staging.yaml", chart_schema),
+            (EXAMPLES_DIR / "argocd-applicationset" / "environments" / "production" / "values-production.yaml", chart_schema),
+            (EXAMPLES_DIR / "vendor-parent-chart" / "values.yaml", vendor_schema),
+        ]
+        for path, schema in checks:
+            rel = str(path.relative_to(REPO_ROOT))
+            with self.subTest(example=rel):
+                raw = path.read_text(encoding="utf-8")
+                assert_keys_known(yaml.safe_load(raw) or {}, schema, "", rel)
+                uncommented = uncomment_yaml(raw)
+                assert_keys_known(uncommented, schema, "", f"{rel} (uncommented)")
+                if path == CHART_DIR / "values-example.yaml":
+                    # Guard against uncomment_yaml silently skipping the commented-only blocks.
+                    for expected_top in ("global", "postgres", "otel", "bootstrap", "sandboxConfigs"):
+                        self.assertIn(expected_top, uncommented)
+
+        flux_docs = [
+            d for d in yaml.safe_load_all((EXAMPLES_DIR / "flux-helmrelease.yaml").read_text()) if d
+        ]
+        flux_values = [d for d in flux_docs if d.get("kind") == "HelmRelease"][0]["spec"]["values"]
+        assert_keys_known(flux_values, chart_schema, "", "examples/flux-helmrelease.yaml")
+
+    def test_validation_and_gating_edge_cases(self):
+        # S3: caValidityDays rejects floats/booleans when createKeyPools is true, and is ignored when false.
+        for bad_days in (1.5, True, "abc", 0, -1):
+            _, _, stderr = helm_template(
+                values=_deep_merge(PROD_GCS_VALUES, {"bootstrap": {"caValidityDays": bad_days}}),
+                expect_fail=True,
+            )
+            self.assertIn("bootstrap.caValidityDays must be a positive integer", stderr)
+
+        docs_no_kp, _, _ = helm_template(
+            values=_deep_merge(PROD_GCS_VALUES, {"bootstrap": {"createKeyPools": False, "caValidityDays": "abc"}}),
+        )
+        job = [d for d in docs_no_kp if d.get("kind") == "Job"][0]
+        env_names = {e["name"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertNotIn("BOOTSTRAP_CA_VALIDITY_DAYS", env_names)
+        self.assertNotIn("PODCERT_NAMESPACE", env_names)
+
+        # S9b: backslash in microvm.assetBucket is rejected before fromYaml.
+        _, _, stderr = helm_template(
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"sandboxConfigs": {"microvm": {"enabled": True, "assetBucket": "gs://my\\nbucket"}}},
+            ),
+            expect_fail=True,
+        )
+        self.assertIn("sandboxConfigs.microvm.assetBucket", stderr)
+
+        # S9c: null ingressAllowedSPIFFEIDs renders [] instead of invalid CEL null.
+        docs_agw, _, _ = helm_template(
+            values=_deep_merge(
+                PROD_GCS_VALUES,
+                {"atenetDataPlane": "agentgateway", "atenetRouter": {"ingressAllowedSPIFFEIDs": None}},
+            ),
+        )
+        router_cm = find_docs(docs_agw, kind="ConfigMap", name="atenet-router-agentgateway-config")[0]
+        self.assertIn("source.spiffeId in []", router_cm["data"]["config.yaml"])
+
+        # S9d: https:// prefix is rejected in image.registry (only ko:// is allowed).
+        _, _, stderr = helm_template(
+            values=_deep_merge(PROD_GCS_VALUES, {"image": {"registry": "https://ghcr.io"}}),
+            expect_fail=True,
+        )
+        self.assertIn("image.registry", stderr)
 
     def test_vendor_parent_chart_builds_and_renders_in_scratch(self):
         parent_src = EXAMPLES_DIR / "vendor-parent-chart"

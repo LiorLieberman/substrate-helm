@@ -1,10 +1,18 @@
+{{- /* Partial context (Release and Values only); keep aligned with the helpers listed in charts/substrate/templates/_helpers.tpl. */ -}}
 {{- $core := .Values.core | default dict -}}
 {{- $coreValues := mergeOverwrite (deepCopy $core) (dict "global" (.Values.global | default dict)) -}}
 {{- $coreCtx := dict "Release" .Release "Values" $coreValues -}}
+{{- $bootstrap := $core.bootstrap | default dict -}}
+{{- $doKeyPools := $bootstrap.createKeyPools -}}
+{{- $doAuthConfig := and $bootstrap.createAuthConfig ($core.ateApi | default dict).enabled (not (include "substrate.renderAuthConfig" $coreCtx)) -}}
+{{- $doSandboxConfigs := and $bootstrap.applySandboxConfigs (eq (include "substrate.hasDefaultSandboxConfigs" $coreCtx) "true") -}}
+{{- $bootstrapActive := and $bootstrap.enabled (or $doKeyPools $doAuthConfig $doSandboxConfigs) -}}
 Agent Substrate {{ .Chart.AppVersion }} installed via substrate-dev {{ .Chart.Version }} (DEV ONLY, install-only; release {{ .Release.Name | quote }} in namespace {{ .Release.Namespace | quote }})
+{{- if or .Values.devPostgres.enabled .Values.devRustfs.enabled }}
 
 WARNING: substrate-dev deploys single-replica throwaway PostgreSQL and/or
 RustFS with static dev credentials. NOT RECOMMENDED or SUPPORTED for production.
+{{- end }}
 
 REQUIRED Kubernetes cluster features:
   - Feature gates: ClusterTrustBundle, ClusterTrustBundleProjection, PodCertificateRequest
@@ -12,9 +20,17 @@ REQUIRED Kubernetes cluster features:
 {{- if ($core.podcertificateController | default dict).enabled }}
 Certificate controller namespace: {{ include "substrate.podcertNamespace" $coreCtx }}
 {{- end }}
-{{- if ($core.bootstrap | default dict).enabled }}
+{{- if $bootstrapActive }}
+{{- $tasks := list -}}
+{{- if $doKeyPools }}{{- $tasks = append $tasks "key-pool Secrets (without rotating existing keys)" }}{{- end -}}
+{{- if $doAuthConfig }}{{- $tasks = append $tasks "API authentication config" }}{{- end -}}
+{{- if $doSandboxConfigs }}{{- $tasks = append $tasks "default SandboxConfigs" }}{{- end }}
 
-In-cluster bootstrap Job is enabled: it creates any missing key-pool Secrets,
-API authentication config, and default SandboxConfigs without rotating existing
-keys. With Helm v3, pass --wait-for-jobs alongside --wait to wait for Jobs.
+In-cluster bootstrap Job is enabled: it creates missing {{ join ", " $tasks }}.
+{{- else }}
+
+In-cluster bootstrap Job is disabled; ensure required key-pool Secrets, auth config, and default SandboxConfigs are provisioned.
+{{- end }}
+{{- if or $bootstrapActive .Values.devRustfs.enabled }}
+With Helm v3, pass --wait-for-jobs alongside --wait to wait for Jobs.
 {{- end }}

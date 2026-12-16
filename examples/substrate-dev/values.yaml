@@ -36,7 +36,9 @@ devPostgres:
 # NOT RECOMMENDED / NOT SUPPORTED for production.
 devRustfs:
   enabled: true
+  # The bucket-init Job reuses core.bootstrap.image (needs python3) and resources even when core.bootstrap.enabled is false.
   image: docker.io/rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+  # Keep the bucket name aligned with core.ateApi.snapshotLocation below.
   bucket: ate-snapshots
   accessKey: rustfsadmin
   secretKey: rustfsadmin
@@ -59,9 +61,7 @@ core:
     clientCertificates:
       enabled: true
   objectStorePlugin:
-    # Matches release name "substrate" in any namespace. For a custom release
-    # name <rel>, set this to "<rel>-rustfs-credentials" and update
-    # AWS_ENDPOINT_URL to "http://<rel>-rustfs:9000".
+    # Matches the Secret and unprefixed rustfs Service created by templates/dev-rustfs.yaml for any release name.
     credentialsSecret: rustfs-credentials
     extraEnv:
       - name: ATE_STORAGE_BACKEND

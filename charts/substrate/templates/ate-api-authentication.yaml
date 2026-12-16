@@ -54,7 +54,8 @@ limitations under the License.
 {{- $_ := set $seenNames $name true }}
 {{- $pIssuer := $p.issuer | default "" }}
 {{- if or (not (kindIs "string" $pIssuer)) (not (regexMatch "^https://([^/?#\\s@:]+|\\[[0-9a-fA-F:]+\\])(:[0-9]+)?(/[^?#\\s]*)?$" $pIssuer)) }}
-{{- fail (printf "ateApi.authentication.jwtProviders[%d].issuer must be an HTTPS URL without query or fragment" $i) }}
+{{- $issuerField := ternary "ateApi.authentication.issuer" (printf "ateApi.authentication.jwtProviders[%d].issuer" $i) (not (empty $issuer)) }}
+{{- fail (printf "%s must be an HTTPS URL without query or fragment" $issuerField) }}
 {{- end }}
 {{- if hasKey $seenIssuers $pIssuer }}
 {{- fail (printf "ateApi.authentication.jwtProviders: duplicate issuer %q" $pIssuer) }}

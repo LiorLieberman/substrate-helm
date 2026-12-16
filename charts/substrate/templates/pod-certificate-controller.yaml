@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 {{- if .Values.podcertificateController.enabled }}
+{{- /* Object names stay fixed and unprefixed because this is a cluster-wide singleton signer. */ -}}
 {{- $podcertNs := include "substrate.podcertNamespace" . }}
 {{- $pgClientNs := .Values.podcertificateController.postgresClientNamespace | default .Release.Namespace }}
 {{- $pgClientSA := .Values.podcertificateController.postgresClientServiceAccount | default (include "substrate.fullname" (list "ate-api-server" .)) }}
@@ -224,9 +225,5 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      restartPolicy: Always
-      schedulerName: default-scheduler
-      securityContext: {}
       serviceAccountName: podcertificate-controller
-      terminationGracePeriodSeconds: 30
 {{- end }}

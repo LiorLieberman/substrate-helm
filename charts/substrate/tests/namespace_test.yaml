@@ -14,14 +14,14 @@
 
 suite: Release namespace
 templates:
-- role.yaml
+- ate-controller.yaml
 - pod-certificate-controller.yaml
 release:
   name: substrate
   namespace: custom-namespace
 tests:
 - it: places the controller Role in the release namespace
-  template: role.yaml
+  template: ate-controller.yaml
   documentSelector:
     path: kind
     value: Role

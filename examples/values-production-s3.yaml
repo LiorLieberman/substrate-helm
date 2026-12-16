@@ -23,9 +23,9 @@ objectStorePlugin:
       value: s3
     - name: AWS_REGION
       value: us-east-1
-  # Optional when using IRSA; required when authenticating with static keys
+  # Optional when using IRSA; uncomment when authenticating with static keys
   # (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY).
-  credentialsSecret: substrate-s3-credentials
+  # credentialsSecret: substrate-s3-credentials
 
 # Optional overrides (uncomment when differing from charts/substrate/values.yaml):
 # bootstrap:

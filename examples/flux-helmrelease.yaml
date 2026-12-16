@@ -34,10 +34,12 @@ spec:
   upgrade:
     remediation:
       retries: 3
+  # Only settings that differ from charts/substrate/values.yaml. Use valuesFrom
+  # (ConfigMap/Secret) to share environment files instead of inlining values.
+  # bootstrap.ttlSecondsAfterFinished stays unset (default) so Flux does not
+  # treat a TTL-deleted bootstrap Job as drift.
   values:
-    atenetDataPlane: envoy
     ateApi:
-      replicas: 2
       snapshotLocation: gs://my-substrate-snapshots/
       serviceAccount:
         annotations:
@@ -48,16 +50,3 @@ spec:
           iam.gke.io/gcp-service-account: substrate-node@my-gcp-project.iam.gserviceaccount.com
     objectStorePlugin:
       transferServiceAccount: substrate-transfer@my-gcp-project.iam.gserviceaccount.com
-    postgres:
-      readWriteConnectionStringSecretRef:
-        name: substrate-postgres-readwrite
-        key: readWriteConnectionString
-      ownerConnectionStringSecretRef:
-        name: substrate-postgres-owner
-        key: ownerConnectionString
-    # Leave ttlSecondsAfterFinished unset (default) so Flux does not treat a
-    # TTL-deleted bootstrap Job as drift.
-    bootstrap:
-      enabled: true
-      createKeyPools: true
-      applySandboxConfigs: true

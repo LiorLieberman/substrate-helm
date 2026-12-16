@@ -10,6 +10,8 @@ metadata:
 spec:
   selector:
     matchLabels:
+      # Scoped to ate-api-server so other pods without a metrics port on 9090 are not scraped.
+      app: ate-api-server
       platform: {{ ((.Values.substrate | default dict).podLabels | default dict).platform | default "my-substrate-platform" | quote }}
   endpoints:
     - port: {{ .Values.monitoring.metricsPort }}

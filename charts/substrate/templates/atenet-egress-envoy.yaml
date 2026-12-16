@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 {{- if and .Values.atenetEgress.enabled (eq (include "substrate.atenetDataPlane" .) "envoy") }}
+{{- $envoyConfig := .Files.Get "files/atenet-egress-envoy-config.yaml" | trimSuffix "\n" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -30,7 +31,7 @@ metadata:
   name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
 data:
-{{ .Files.Get "files/atenet-egress-envoy-config.yaml" | indent 2 }}
+{{ $envoyConfig | indent 2 }}
   # Roots trusted for upstream HTTPS origins; Envoy reloads this file when the ConfigMap updates.
   sds-egress-upstream-validation.yaml: |
     resources:
@@ -60,7 +61,7 @@ spec:
     metadata:
       labels:
         {{- include "substrate.podLabels" (list "atenet-egress" .Values.atenetEgress.podLabels .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list (dict "checksum/envoy-config" (print (.Files.Get "files/atenet-egress-envoy-config.yaml") (toJson .Values.atenetEgress.upstreamCABundle) | sha256sum)) .) }}
+      {{- with include "substrate.podAnnotations" (list (dict "checksum/envoy-config" (print $envoyConfig "\n" (not (empty .Values.atenetEgress.upstreamCABundle.configMap)) | sha256sum)) .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}

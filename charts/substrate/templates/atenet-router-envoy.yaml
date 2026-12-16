@@ -58,7 +58,8 @@ metadata:
   name: {{ include "substrate.fullname" (list "atenet-router-envoy-config" .) }}
   namespace: {{ .Release.Namespace }}
 data:
-{{ .Files.Get "files/atenet-router-envoy-config.yaml" | indent 2 }}
+{{- $envoyConfig := .Files.Get "files/atenet-router-envoy-config.yaml" | trimSuffix "\n" }}
+{{ $envoyConfig | indent 2 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -79,7 +80,7 @@ spec:
       {{- with include "substrate.podAnnotations" (list (dict
         "prometheus.io/scrape" "true"
         "prometheus.io/port" "9090"
-        "checksum/envoy-config" (.Files.Get "files/atenet-router-envoy-config.yaml" | sha256sum)) .) }}
+        "checksum/envoy-config" ($envoyConfig | sha256sum)) .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}

@@ -15,7 +15,6 @@
 suite: Control plane integration
 templates:
 - ate-controller.yaml
-- role.yaml
 - k8s-credential-provider.yaml
 - networkpolicies.yaml
 release:
@@ -55,14 +54,14 @@ tests:
       value:
         runAsNonRoot: true
 - it: admits the egress gateway pods to the credential provider
-  template: k8s-credential-provider.yaml
+  template: networkpolicies.yaml
   documentSelector:
-    path: kind
-    value: NetworkPolicy
+    path: metadata.name
+    value: custom-k8s-credential-provider
   asserts:
   - equal:
       path: spec.podSelector.matchLabels.app
-      value: custom-k8s-credential-provider
+      value: k8s-credential-provider
   - contains:
       path: spec.ingress[0].from
       content:
@@ -163,14 +162,14 @@ tests:
       content:
         key: app
         operator: NotIn
-        values: [custom-k8s-credential-provider]
+        values: [k8s-credential-provider]
   - notContains:
       path: spec.ingress[0].ports
       content:
         protocol: TCP
         port: statusz
 - it: lets the controller provision worker service accounts
-  template: role.yaml
+  template: ate-controller.yaml
   documentSelector:
     path: kind
     value: ClusterRole
@@ -182,7 +181,7 @@ tests:
         resources: [serviceaccounts]
         verbs: [create, patch]
 - it: retains the controller sandbox configuration permissions
-  template: role.yaml
+  template: ate-controller.yaml
   documentSelector:
     path: kind
     value: ClusterRole
@@ -200,7 +199,7 @@ tests:
         resources: [secrets]
         verbs: [get, list, watch]
 - it: limits controller secret reads to the MITM CA pool in the release namespace
-  template: role.yaml
+  template: ate-controller.yaml
   documentSelector:
     path: kind
     value: Role
@@ -244,9 +243,7 @@ tests:
   - hasDocuments:
       count: 0
 - it: omits ate-controller and its roles when ateController.enabled is false
-  templates:
-  - ate-controller.yaml
-  - role.yaml
+  template: ate-controller.yaml
   set:
     ateController.enabled: false
   asserts:

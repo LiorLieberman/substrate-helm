@@ -15,7 +15,7 @@ Verified on Kubernetes `v1.37.0` (`kindest/node:v1.37.0`; local `kind` testing w
 
 ## Quickstart (Local / Kind)
 
-> **Warning:** **NOT RECOMMENDED / NOT SUPPORTED for production.** This chart contains no bundled PostgreSQL or object store. For local clusters and CI, use the example wrapper chart in `examples/substrate-dev/`, which composes this chart with throwaway single-replica PostgreSQL and RustFS (static credentials `rustfsadmin`):
+> **Warning:** **NOT RECOMMENDED / NOT SUPPORTED for production.** This chart contains no bundled PostgreSQL or object store. For local clusters and CI, use the example wrapper chart in `examples/substrate-dev/` (commands below assume the repository root), which composes this chart with throwaway single-replica PostgreSQL and RustFS (static credentials `rustfsadmin`):
 
 ```bash
 helm install substrate ./examples/substrate-dev \
@@ -32,7 +32,7 @@ No `ate-setup` or helper scripts are needed. Note that Helm v3 requires `--wait-
 |---|---|
 | `values.yaml` | The chart's defaults. Helm loads this automatically. Contains shared settings that work across environments, such as resource defaults, probe settings, and feature toggles. |
 | `values-<env>.yaml` | A small override file for a specific environment, such as `values-staging.yaml` or `values-production.yaml`. Contains only what differs from the defaults, such as replica counts, hostnames, or references to environment-specific Secrets. |
-| `values-example.yaml` | A commented reference for chart consumers (`charts/substrate/values-example.yaml`). Shows what users need to provide, which settings are optional, and how to configure common features. Helm loads it only if explicitly passed with `-f`. |
+| `values-example.yaml` | A commented reference for chart consumers (`charts/substrate/values-example.yaml`, included in the packaged `.tgz`; `helm show values` prints `values.yaml` only). Shows what users need to provide, which settings are optional, and how to configure common features. Helm loads it only if explicitly passed with `-f`. |
 
 ## Production Install
 
@@ -85,7 +85,7 @@ By default (`bootstrap.enabled: true`), the chart deploys a plain `batch/v1` Job
    - In `podcertificateController.namespace` (default `podcertificate-controller-system`): `service-dns-ca-pool`, `pod-identity-ca-pool`, `postgres-ca-pool` (Ed25519).
    - In `.Release.Namespace`: `actor-id-ca-pool` (ECDSA P-256), `actor-id-ca-certs` (derived from the cluster's `actor-id-ca-pool`), `egress-mitm-ca-pool` (ECDSA P-256), and `actor-id-jwt-pool` (`ES256` or `RS256`).
 2. **API authentication config (`bootstrap.createAuthConfig: true`)**: If neither `ateApi.authentication.issuer` nor `ateApi.authentication.jwtProviders` is set, discovers the cluster's HTTPS OIDC issuer and creates `ConfigMap/ate-api-authentication` if missing. Setting either value explicitly renders `ConfigMap/ate-api-authentication` declaratively and turns off bootstrap auto-discovery.
-3. **Default SandboxConfigs (`bootstrap.applySandboxConfigs: true`)**: Default `SandboxConfig` definitions (`gvisor-default`, and `microvm` when enabled) are rendered as JSON inside `ConfigMap/<fullname>-default-sandboxconfigs` rather than directly as custom resources, avoiding `no matches for kind "SandboxConfig"` on fresh installs. The bootstrap Job waits for `CRD/sandboxconfigs.ate.dev` to be established and creates (or server-side applies when `bootstrap.sandboxConfigMode=apply`) each default config.
+3. **Default SandboxConfigs (`bootstrap.applySandboxConfigs: true`)**: Default `SandboxConfig` definitions (`gvisor-default`, and `microvm` when enabled) are rendered as JSON inside `ConfigMap/default-sandboxconfigs` (or `ConfigMap/<release>-default-sandboxconfigs` for non-`substrate` releases) rather than directly as custom resources, avoiding `no matches for kind "SandboxConfig"` on fresh installs. The bootstrap Job waits for `CRD/sandboxconfigs.ate.dev` to be established and creates (or server-side applies when `bootstrap.sandboxConfigMode=apply`) each default config.
 
 ### Opting Out (External Secret / Key Management)
 
@@ -100,11 +100,11 @@ By default (`bootstrap.enabled: true`), the chart deploys a plain `batch/v1` Job
   bootstrap:
     enabled: false
   ```
-  This omits the bootstrap Job, ServiceAccount, and all bootstrap RBAC. `ConfigMap/<fullname>-default-sandboxconfigs` is still rendered so you can apply its payloads externally.
+  This omits the bootstrap Job, ServiceAccount, and all bootstrap RBAC. `ConfigMap/default-sandboxconfigs` (prefixed `<release>-default-sandboxconfigs` for non-`substrate` releases) is still rendered when `sandboxConfigs.gvisor.enabled` or `sandboxConfigs.microvm.enabled` is true so you can apply its payloads externally.
 
 ### Explicit Tradeoffs
 
-1. **Secret schema duplication until upstream publishes an `ate-setup` image**: Upstream `v1.1.0-rc.3` does not publish an `ate-setup` container image, and `ate-setup` expects a local git repo root. `files/bootstrap.py` implements the exact `localca.ConcretePool` and `localjwtauthority.ConcretePool` JSON schemas using Python 3 stdlib and OpenSSL 3. Once upstream publishes an `ate-setup` container image, the Job can swap to it without changing chart values.
+1. **Secret schema duplication until upstream publishes an `ate-setup` image**: Upstream `v1.1.0-rc.3` does not publish an `ate-setup` container image, and `ate-setup` expects a local git repo root. `files/bootstrap.py` implements the exact `localca.ConcretePool` and `localjwtauthority.ConcretePool` JSON schemas using Python 3 stdlib and OpenSSL 3. Once upstream publishes an `ate-setup` container image, the Job can swap to it without changing chart values. Note that `examples/substrate-dev` also reuses `bootstrap.image` (requiring `python3`) for its RustFS bucket-init Job.
 2. **Namespace-scoped Secret `create` RBAC**: Kubernetes RBAC cannot restrict `create` by `resourceNames`. When `bootstrap.createKeyPools: true`, the bootstrap ServiceAccount holds namespace-scoped Secret `create` (with `get` restricted to the exact 7 Secret names) in `.Release.Namespace` and `podcertificateController.namespace`. Set `bootstrap.createKeyPools: false` or `bootstrap.enabled: false` if your cluster policy forbids in-cluster Secret creation.
 3. **Create-if-missing without automatic key rotation**: Bootstrap skips any Secret that already exists and never rotates keys. CA and JWT key rotation remains an explicit operator workflow.
 4. **Throwaway dev dependencies stay outside this chart**: `examples/substrate-dev/` wraps this chart with single-replica PostgreSQL and RustFS (static credentials `rustfsadmin`) for local testing and CI only; never use it in production.
@@ -117,7 +117,7 @@ By default (`bootstrap.enabled: true`), the chart deploys a plain `batch/v1` Job
 
 ## Release Naming and Uninstall Policy
 
-- Installing with release name `substrate` preserves upstream object names (`ate-api-server`, `atelet`, `api`, `idp`, etc.). Any other release name prefixes objects with `<release>-` (truncated to 63 characters).
+- Installing with release name `substrate` preserves upstream object names (`ate-api-server`, `atelet`, `api`, `idp`, etc.). Any other release name prefixes objects with `<release>-` (truncated to 63 characters), except intentionally unprefixed shared/singleton resources: CRDs, `sandboxconfig-assets`, `podcertificate-controller` (namespace, ServiceAccount, RBAC, and Deployment), `ate-api-authentication`, `ateApi.envVarsConfigMap`, and the 7 key-pool Secrets.
 - CRDs (`sandboxconfigs.ate.dev`, `workerpools.ate.dev`) and the companion `podcertificate-controller-system` namespace carry `helm.sh/resource-policy: keep` so they survive `helm uninstall`.
 
 ## Migrating from the PR 4149 Three-Chart Layout
@@ -141,10 +141,10 @@ See `values.yaml` for inline comments and default resource blocks.
 
 | Key | Default | Description |
 |---|---|---|
-| `global.imageRegistry` | `""` | Mirror registry host applied to all Substrate and third-party images while keeping repository paths intact. |
-| `global.imagePullSecrets` | `[]` | Pull secrets merged with `imagePullSecrets`. |
+| `global.imageRegistry` | `""` | Mirror registry host or `host/path` prefix applied to all Substrate and third-party images while keeping repository paths intact. |
+| `global.imagePullSecrets` | `[]` | Pull secrets merged with `imagePullSecrets` (must also exist in `podcertificateController.namespace` when distinct). |
 | `global.imagePullPolicy` | `""` | Pull policy override (defaults to `IfNotPresent` when empty). |
-| `image.registry` | `ghcr.io` | Registry host only (no path prefix). |
+| `image.registry` | `ghcr.io` | Registry host only (or `ko://` build path; no path prefix). |
 | `image.repository` | `agent-substrate/substrate` | Repository path prefix for Substrate component images. |
 | `image.tag` | `""` | Image tag; empty uses `Chart.appVersion` (`v1.1.0-rc.3`), `"<none>"` omits the tag for digest/ko builds. |
 | `images.agentgateway` | pinned digest | Image reference for AgentGateway when `atenetDataPlane=agentgateway`. |
@@ -163,7 +163,7 @@ See `values.yaml` for inline comments and default resource blocks.
 | `otel.endpoint` | `""` | OTLP collector endpoint; empty disables OTLP export cleanly. |
 | `otel.traces.enabled` | `true` | Export traces when `otel.endpoint` is set. |
 | `otel.traces.samplingRatio` | `0.01` | Parent-based trace sampling ratio. |
-| `otel.metrics.enabled` | `true` | Export OTLP metrics when `otel.endpoint` is set (Prometheus scraping remains available). |
+| `otel.metrics.enabled` | `true` | Export OTLP metrics when `otel.endpoint` is set, or expose Prometheus (`OTEL_METRICS_EXPORTER=prometheus`) when `otel.endpoint` is empty; `false` sets `OTEL_METRICS_EXPORTER=none`. |
 | `otel.logs.enabled` | `true` | Export OTLP actor lifecycle events when `otel.endpoint` is set. |
 | `objectStorePlugin.image` | `""` | Custom object-store plugin image; empty uses the in-tree `objectstore-plugin`. |
 | `objectStorePlugin.credentialsSecret` | `""` | Secret injected as environment variables into the object-store sidecar. |
@@ -189,6 +189,7 @@ See `values.yaml` for inline comments and default resource blocks.
 | `podcertificateController.createNamespace` | `true` | Render the companion Namespace when distinct from `.Release.Namespace` (kept on uninstall). |
 | `podcertificateController.replicas` | `1` | Controller replicas. |
 | `podcertificateController.workersPerSigner` | `1` | Concurrent signing workers per signer. |
+| `podcertificateController.nodeSelector` | `{kubernetes.io/os: linux}` | Node selector for `podcertificate-controller`. |
 | `podcertificateController.postgresClientNamespace` | `""` | Defaults to `.Release.Namespace`. |
 | `podcertificateController.postgresClientServiceAccount` | `""` | Defaults to this release's `ate-api-server` ServiceAccount. |
 | `podcertificateController.postgresClients` | `[]` | Additional `namespace/service-account=user[,user]` entries authorized for PostgreSQL certs. |
@@ -206,22 +207,26 @@ See `values.yaml` for inline comments and default resource blocks.
 | `ateApi.authentication.jwtProviders` | `[]` | Full list of `apiconfig.AuthenticationConfig` JWT providers (mutually exclusive with `issuer`). |
 | `ateApi.actorJWTIssuer` | `""` | Actor JWT issuer URL; empty defaults to this release's `idp` Service URL. |
 | `ateApi.defaultEgressGatewayAddress` | `""` | Empty defaults to this release's `atenet-egress` Service when enabled, or disables default TCP egress when off. |
-| `ateApi.ingressRouterSPIFFEIDs` | unset | Leave unset to authorize this release's router; set `[]` to authorize none. |
-| `ateApi.egressGatewaySPIFFEIDs` | unset | Leave unset to authorize this release's egress gateway; set `[]` to authorize none. |
-| `ateApi.envVarsConfigMap` | `ate-api-server-envvars` | Name of the API server env-vars ConfigMap. |
+| `ateApi.ingressRouterSPIFFEIDs` | `null` | Keep `null` to authorize this release's router; set `[]` to authorize none. |
+| `ateApi.egressGatewaySPIFFEIDs` | `null` | Keep `null` to authorize this release's egress gateway; set `[]` to authorize none. |
+| `ateApi.envVarsConfigMap` | `ate-api-server-envvars` | Non-empty, unprefixed name of the API server env-vars ConfigMap. |
+| `ateApi.extraArgs` | `[]` | Extra CLI arguments appended to `ate-api-server`. |
 | `ateIdpServer.{enabled,replicas}` | `true`, `2` | Actor JWT discovery (`ate-idp-server`) Deployment. |
 | `ateClient.enabled` | `true` | Create the default `ate-client` ServiceAccount. |
 | `ateController.{enabled,replicas}` | `true`, `1` | Cluster controller (`ate-controller`) Deployment. |
 | `atelet.enabled` | `true` | Node agent (`atelet`) DaemonSet. |
 | `atelet.imageCredentialProvider*` | `""` / `[]` | Optional kubelet-style image credential provider config (host path or inline YAML), binary dir, and host files. |
+| `atelet.{extraArgs,extraEnv}` | `[]`, `[]` | Extra CLI arguments and environment variables appended to `atelet`. |
 | `atenetRouter.{enabled,replicas}` | `true`, `1` | Ingress router Deployment (`envoy` or `agentgateway`). |
 | `atenetRouter.ingressAllowedSPIFFEIDs` | `[]` | Client SPIFFE IDs permitted to reach actors (empty denies external ingress). |
 | `atenetRouter.requestParking.budget` | `"5s"` | Maximum time to park requests while a suspended actor resumes (`<=15s` recommended with Envoy). |
 | `atenetRouter.requestTimeout` | `"60s"` | AgentGateway-only ingress request timeout. |
+| `atenetRouter.atenet.resources` | requests `50m`/`128Mi` | Resources for the Envoy-mode `atenet` control sidecar on the router. |
 | `atenetEgress.{enabled,replicas}` | `true`, `1` | Egress gateway Deployment (`envoy` or `agentgateway`). |
 | `atenetEgress.extraCredentialProviders` | `[]` | Additional `{name, address, cacheTtl}` egress credential providers (`cacheTtl` is AgentGateway-only). |
 | `atenetEgress.upstreamCABundle.{configMap,key}` | `""`, `ca.crt` | Optional ConfigMap in `.Release.Namespace` replacing default upstream HTTPS roots. |
 | `atenetEgress.logLevel` | `info` | AgentGateway-only `RUST_LOG` filter. |
+| `atenetEgress.{atenet,sdsmint}.resources` | see `values.yaml` | Resources for Envoy-mode `atenet` and `sdsmint` sidecars on egress. |
 | `credentialProvider.{enabled,replicas,namespacePolicies}` | `true`, `1`, `[]` | Bundled `k8s.io` egress credential provider Deployment and policies. |
 
 ### SandboxConfigs and Bootstrap
@@ -242,4 +247,4 @@ See `values.yaml` for inline comments and default resource blocks.
 | `bootstrap.backoffLimit` | `6` | Retry limit for the bootstrap Job. |
 | `bootstrap.image` | pinned `python:3.12-slim` | Image used by the bootstrap Job. |
 
-Each workload component also exposes `serviceAccount.{annotations,labels}`, `podLabels`, `nodeSelector`, and `resources` in `values.yaml`.
+Each workload component also exposes `serviceAccount.{annotations,labels}`, `podLabels`, `nodeSelector`, and `resources` in `values.yaml` (`ateClient` exposes only `serviceAccount`; `bootstrap` omits `serviceAccount` and `podLabels`).

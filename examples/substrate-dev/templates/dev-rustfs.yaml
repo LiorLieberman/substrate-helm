@@ -14,6 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 {{- if .Values.devRustfs.enabled }}
+{{- /* Partial context (Release and Values only); keep aligned with the helpers listed in charts/substrate/templates/_helpers.tpl. */ -}}
 {{- $core := .Values.core | default dict -}}
 {{- $coreValues := mergeOverwrite (deepCopy $core) (dict "global" (.Values.global | default dict)) -}}
 {{- $coreCtx := dict "Release" .Release "Values" $coreValues -}}
@@ -23,10 +24,13 @@ limitations under the License.
 {{- fail (printf "devRustfs.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens), got %q" $bucket) -}}
 {{- end -}}
 {{- $rustfsName := include "substrate.fullname" (list "rustfs" $coreCtx) -}}
+{{- /* Keep Service unprefixed so static core.objectStorePlugin.extraEnv works for any release name. */ -}}
+{{- $svcName := "rustfs" -}}
 {{- $pvcName := include "substrate.fullname" (list "rustfs-data" $coreCtx) -}}
-{{- $credSecretName := include "substrate.fullname" (list "rustfs-credentials" $coreCtx) -}}
+{{- $credSecretName := (($core.objectStorePlugin | default dict).credentialsSecret) | default "rustfs-credentials" -}}
 {{- $scriptCmName := include "substrate.fullname" (list "rustfs-init-script" $coreCtx) -}}
-{{- $rustfsEndpoint := printf "http://%s.%s.svc:9000" $rustfsName .Release.Namespace -}}
+{{- $rustfsEndpoint := printf "http://%s.%s.svc:9000" $svcName .Release.Namespace -}}
+{{- /* Reuses core.bootstrap.image (needs python3) and resources even when core.bootstrap.enabled is false. */ -}}
 {{- $initJobImage := include "substrate.thirdPartyImage" (list $bootstrap.image $coreCtx) -}}
 {{- $initJobPullPolicy := include "substrate.imagePullPolicy" $coreCtx -}}
 {{- $initJobLabels := include "substrate.podLabels" (list "rustfs-bucket-init" dict $coreCtx) -}}
@@ -89,7 +93,7 @@ data:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $rustfsName }}
+  name: {{ $svcName }}
   namespace: {{ .Release.Namespace }}
 spec:
   selector:

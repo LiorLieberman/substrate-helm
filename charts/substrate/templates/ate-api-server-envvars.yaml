@@ -18,12 +18,6 @@ limitations under the License.
 {{- if not $envVarsConfigMap }}
 {{- fail "ateApi.envVarsConfigMap is required" }}
 {{- end }}
-{{- if not .Values.postgres.readWriteConnectionStringSecretRef.name }}
-{{- fail "postgres.readWriteConnectionStringSecretRef.name is required" }}
-{{- end }}
-{{- if not .Values.postgres.ownerConnectionStringSecretRef.name }}
-{{- fail "postgres.ownerConnectionStringSecretRef.name is required" }}
-{{- end }}
 {{- $snapshotLocation := .Values.ateApi.snapshotLocation | default "" }}
 {{- if and (not $snapshotLocation) (not (has "PerTemplateSnapshotLocation" .Values.preview)) (not (has "ALL" .Values.preview)) }}
 {{- fail "ateApi.snapshotLocation is required unless the PerTemplateSnapshotLocation preview is enabled" }}

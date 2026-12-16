@@ -19,7 +19,7 @@ rendered with tpl in templates/atenet-egress-agw.yaml.
 {{- $upstreamRoot := "/etc/ssl/certs/ca-certificates.crt" }}
 {{- if .Values.atenetEgress.upstreamCABundle.configMap }}
 {{- $upstreamRoot = "/run/egress-upstream-ca/ca-bundle.pem" }}
-{{- end }}
+{{- end -}}
 config.yaml: |
   # yaml-language-server: $schema=https://agentgateway.dev/schema/config
   frontendPolicies:
@@ -32,7 +32,7 @@ config.yaml: |
     # (HTTP, TLS, or opaque TCP) is terminated. Fails closed when the
     # control plane is unreachable.
     substrateEgressActorResolution:
-      host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+      host: {{ include "substrate.apiServiceHost" . }}:443
       policies:
         backendTLS:
           cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
@@ -80,13 +80,31 @@ config.yaml: |
               alpn: [http/1.1]
         policies:
           substrateEgress: &egressPolicy
-            host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+            host: {{ include "substrate.apiServiceHost" . }}:443
             policies:
               backendTLS:
                 cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                 key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                 root: /run/servicedns-ca/trust-bundle.pem
-{{- include "substrate.credentialProviders" . | nindent 12 }}
+{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray }}
+{{- if $providers }}
+            credentialProviders:
+{{- range $providers }}
+            - uriAuthority: {{ .name | quote }}
+              {{- if hasKey . "cacheTtl" }}
+              cacheTtl: {{ .cacheTtl | quote }}
+              {{- end }}
+              target:
+                host: {{ .address | quote }}
+                policies:
+                  backendTLS:
+                    # Provider serving certificate matches the host without its port.
+                    hostname: {{ regexReplaceAll ":[0-9]+$" .address "" | quote }}
+                    cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                    key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                    root: /run/servicedns-ca/trust-bundle.pem
+{{- end }}
+{{- end }}
       - backends:
         - dynamic: {}
           policies:

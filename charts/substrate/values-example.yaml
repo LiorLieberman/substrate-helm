@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Reference values file for chart consumers.
-# Helm does NOT load this file automatically; pass it explicitly with:
+# Helm does NOT load this file automatically; pass your copy with:
 #   helm install substrate ./charts/substrate -n ate-system --create-namespace -f values-staging.yaml
 #
 # Copy the sections you need into a small values-<env>.yaml override file and
@@ -69,10 +69,8 @@ objectStorePlugin:
 # postgres:
 #   readWriteConnectionStringSecretRef:
 #     name: substrate-postgres-readwrite-prod
-#     key: readWriteConnectionString
 #   ownerConnectionStringSecretRef:
 #     name: substrate-postgres-owner-prod
-#     key: ownerConnectionString
 #   # Enable only when PostgreSQL authenticates clients with projected pod certs.
 #   clientCertificates:
 #     enabled: true
@@ -98,7 +96,7 @@ objectStorePlugin:
 # Component feature gates (for example ["ExternalVolumes"] or ["ALL"]).
 # preview: []
 
-# Node-agent identity and scheduling.
+# Node-agent identity.
 # atelet:
 #   serviceAccount:
 #     annotations:
@@ -132,10 +130,10 @@ objectStorePlugin:
 #   # Set false when Vault, External Secrets Operator, or ate-setup manages the
 #   # 7 key-pool Secrets externally (drops all Secret RBAC).
 #   createKeyPools: false
-#   # Set false to disable the bootstrap Job, ServiceAccount, and RBAC entirely.
-#   enabled: false
 #   # "createIfMissing" (default) preserves manual edits; "apply" keeps defaults synced.
 #   sandboxConfigMode: apply
+#   # Set false to disable the entire bootstrap Job, ServiceAccount, and RBAC (supersedes the options above).
+#   enabled: false
 
 # For local clusters and CI with throwaway PostgreSQL and RustFS, use the
 # wrapper chart in examples/substrate-dev/ instead of this chart directly.

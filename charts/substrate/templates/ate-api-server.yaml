@@ -16,6 +16,12 @@ limitations under the License.
 {{- if .Values.ateApi.enabled }}
 {{- $readWriteConnectionStringSecretRef := .Values.postgres.readWriteConnectionStringSecretRef -}}
 {{- $ownerConnectionStringSecretRef := .Values.postgres.ownerConnectionStringSecretRef -}}
+{{- if not $readWriteConnectionStringSecretRef.name -}}
+{{- fail "postgres.readWriteConnectionStringSecretRef.name is required" -}}
+{{- end -}}
+{{- if not $ownerConnectionStringSecretRef.name -}}
+{{- fail "postgres.ownerConnectionStringSecretRef.name is required" -}}
+{{- end -}}
 {{- $chartAnnotations := dict
   "checksum/api-config" (.Values.ateApi.logLevel | sha256sum)
   "checksum/api-envvars" (include (print $.Template.BasePath "/ate-api-server-envvars.yaml") . | sha256sum)
@@ -29,6 +35,7 @@ limitations under the License.
 {{- if and (not $defaultEgressAddr) .Values.atenetEgress.enabled }}
 {{- $defaultEgressAddr = printf "%s.%s.svc:443" (include "substrate.fullname" (list "atenet-egress" .)) .Release.Namespace }}
 {{- end }}
+{{- $bootstrapOwners := .Values.ateApi.authorization.bootstrapOwners | default (list (printf "system:serviceaccount:%s:%s" .Release.Namespace (include "substrate.fullname" (list "ate-client" .)))) }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -196,7 +203,7 @@ spec:
         - --snapshot-location=@env
         - "--grpc-server-cred-bundle=/run/servicedns.podcert.ate.dev/credential-bundle.pem"
         - --config-file=/run/apiconfig.ate.dev/apiconfig.textproto
-        - {{ printf "--authz-bootstrap-owners=%s" (join "," (.Values.ateApi.authorization.bootstrapOwners | default (list (printf "system:serviceaccount:%s:%s" .Release.Namespace (include "substrate.fullname" (list "ate-client" .)))))) | quote }}
+        - {{ printf "--authz-bootstrap-owners=%s" (join "," $bootstrapOwners) | quote }}
         - "--authentication-config=/etc/ateapi/authentication/authentication.yaml"
         - "--postgres-read-write-connection-string=@env"
         - "--postgres-owner-connection-string=@env"
@@ -242,7 +249,6 @@ spec:
         envFrom:
         - configMapRef:
             name: {{ .Values.ateApi.envVarsConfigMap }}
-            optional: true
         volumeMounts:
         - name: kube-api-access
           mountPath: /var/run/secrets/kubernetes.io/serviceaccount

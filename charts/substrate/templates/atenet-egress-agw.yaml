@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 {{- if and .Values.atenetEgress.enabled (eq (include "substrate.atenetDataPlane" .) "agentgateway") }}
-{{- $agwConfig := tpl (.Files.Get "files/atenet-egress-agw-config.yaml") . | trimSuffix "\n" }}
+{{- $agwConfig := tpl (.Files.Get "files/atenet-egress-agw-config.yaml.tpl") . | trimSuffix "\n" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -60,10 +60,6 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       automountServiceAccountToken: false
-      securityContext:
-        sysctls:
-        - name: net.ipv4.ip_unprivileged_port_start
-          value: "0"
       terminationGracePeriodSeconds: 60
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:
@@ -154,12 +150,6 @@ spec:
               signerName: servicedns.podcert.ate.dev/identity
               keyType: ECDSAP256
               credentialBundlePath: credential-bundle.pem
-          - clusterTrustBundle:
-              signerName: servicedns.podcert.ate.dev/identity
-              labelSelector:
-                matchLabels:
-                  podcert.ate.dev/canarying: live
-              path: trust-bundle.pem
       - name: servicedns-ca
         projected:
           sources:

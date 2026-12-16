@@ -15,7 +15,6 @@
 suite: NetworkPolicies
 templates:
 - networkpolicies.yaml
-- k8s-credential-provider.yaml
 release:
   name: custom
   namespace: custom-system
@@ -61,13 +60,13 @@ tests:
     documentSelector:
       path: metadata.name
       value: custom-atenet-egress
-- it: leaves out API server and postgres policies when ateApi is off
+- it: leaves out the API server policy when ateApi is off
   template: networkpolicies.yaml
   set:
     ateApi.enabled: false
   asserts:
   - hasDocuments:
-      count: 6
+      count: 7
 - it: keeps the atelet policy when both gateways are disabled without atenetDataPlane
   template: networkpolicies.yaml
   set:
@@ -83,16 +82,10 @@ tests:
     documentSelector:
       path: metadata.name
       value: custom-atelet
-- it: omits all NetworkPolicies across templates when networkPolicies.enabled is false
+- it: omits all NetworkPolicies when networkPolicies.enabled is false
+  template: networkpolicies.yaml
   set:
     networkPolicies.enabled: false
   asserts:
   - hasDocuments:
       count: 0
-    template: networkpolicies.yaml
-  - not: true
-    containsDocument:
-      kind: NetworkPolicy
-      apiVersion: networking.k8s.io/v1
-      any: true
-    template: k8s-credential-provider.yaml

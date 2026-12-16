@@ -67,29 +67,6 @@ spec:
     - protocol: TCP
       port: exchange
 {{- end }}
-{{- if .Values.ateApi.enabled }}
----
-# Allow only ate-api-server to reach PostgreSQL over the network.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "substrate.fullname" (list "postgres" .) }}
-  namespace: {{ .Release.Namespace }}
-spec:
-  podSelector:
-    matchLabels:
-      app: postgres
-  policyTypes:
-  - Ingress
-  ingress:
-  - from:
-    - podSelector:
-        matchLabels:
-          app: ate-api-server
-    ports:
-    - protocol: TCP
-      port: postgres
-{{- end }}
 {{- if .Values.ateIdpServer.enabled }}
 ---
 # OpenID discovery and JWKS documents are public, so admit any caller on HTTPS.
@@ -134,7 +111,7 @@ spec:
 {{- end }}
 {{- if .Values.atenetRouter.enabled }}
 ---
-# Router data ports accept external and cross-namespace actor traffic; http and connect apply only to AgentGateway.
+# Router data ports accept external and cross-namespace actor traffic.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -148,10 +125,6 @@ spec:
   - Ingress
   ingress:
   - ports:
-    - protocol: TCP
-      port: http
-    - protocol: TCP
-      port: connect
     - protocol: TCP
       port: https
     - protocol: TCP
@@ -182,6 +155,29 @@ spec:
     - protocol: TCP
       port: https
 {{- end }}
+{{- if .Values.credentialProvider.enabled }}
+---
+# Restricts gRPC access to egress gateway pods in addition to mTLS SPIFFE identity pinning.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate.fullname" (list "k8s-credential-provider" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: k8s-credential-provider
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: atenet-egress
+    ports:
+    - protocol: TCP
+      port: 50051
+{{- end }}
 ---
 # Admit metrics and health probes from any namespace while keeping k8s-credential-provider isolated to its own policy.
 apiVersion: networking.k8s.io/v1
@@ -195,7 +191,7 @@ spec:
     - key: app
       operator: NotIn
       values:
-      - {{ include "substrate.fullname" (list "k8s-credential-provider" .) }}
+      - k8s-credential-provider
   policyTypes:
   - Ingress
   ingress:

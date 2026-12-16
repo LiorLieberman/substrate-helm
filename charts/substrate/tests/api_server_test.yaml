@@ -284,14 +284,14 @@ tests:
     ateApi.authentication.issuer: http://insecure.example.com
   asserts:
   - failedTemplate:
-      errorMessage: "ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment"
+      errorMessage: "ateApi.authentication.issuer must be an HTTPS URL without query or fragment"
 - it: rejects an authentication issuer with query or fragment
   template: ate-api-server.yaml
   set:
     ateApi.authentication.issuer: https://idp.example.com?foo=bar
   asserts:
   - failedTemplate:
-      errorMessage: "ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment"
+      errorMessage: "ateApi.authentication.issuer must be an HTTPS URL without query or fragment"
 - it: omits all API server resources and skips required validations when ateApi.enabled is false
   set:
     ateApi.enabled: false
